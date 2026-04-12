@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import Script from "next/script";
+
 import "./globals.css";
 
 const geistSans = Geist({
@@ -33,15 +33,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col" suppressHydrationWarning>
         {children}
 
-        {/* 
-          Load Razorpay Checkout JS SDK globally. Using afterInteractive
-          ensures it loads after hydration so it doesn't block page rendering.
-          The SDK attaches window.Razorpay which PricingCard uses.
-        */}
-        <Script
-          src="https://checkout.razorpay.com/v1/checkout.js"
-          strategy="afterInteractive"
-        />
+
       </body>
     </html>
   );

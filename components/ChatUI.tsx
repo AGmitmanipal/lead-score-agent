@@ -14,6 +14,7 @@ interface Message {
   id: string;
   role: "user" | "assistant";
   content: string;
+  fileName?: string;
   timestamp: Date;
 }
 
@@ -27,10 +28,35 @@ export default function ChatUI() {
     },
   ]);
   const [input, setInput] = useState("");
+  const [file, setFile] = useState<File | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Poll for async messages
+  useEffect(() => {
+    const pollInterval = setInterval(async () => {
+      try {
+        const res = await fetch("/api/chat/poll?userId=demo-user");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.replies && data.replies.length > 0) {
+          const newMessages = data.replies.map((replyText: string) => ({
+            id: `assistant-async-${Date.now()}-${Math.random()}`,
+            role: "assistant" as const,
+            content: replyText,
+            timestamp: new Date(),
+          }));
+          setMessages((prev) => [...prev, ...newMessages]);
+          setIsLoading(false); // End loading state naturally when async finishes
+        }
+      } catch (e) { }
+    }, 2500);
+
+    return () => clearInterval(pollInterval);
+  }, []);
 
   // Auto-scroll to the latest message
   useEffect(() => {
@@ -48,13 +74,19 @@ export default function ChatUI() {
 
   const sendMessage = async () => {
     const trimmed = input.trim();
-    if (!trimmed || isLoading) return;
+    if ((!trimmed && !file) || isLoading) return;
 
-    const token = localStorage.getItem("access_token");
-    if (!token) {
-      // Token disappeared — redirect back to home
-      window.location.href = "/";
-      return;
+    let fileBase64: string | undefined;
+    let fileName: string | undefined;
+
+    if (file) {
+      fileName = file.name;
+      // Convert to base64
+      fileBase64 = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = (e) => resolve(e.target?.result as string);
+        reader.readAsDataURL(file);
+      });
     }
 
     // Add user message to the conversation
@@ -62,10 +94,12 @@ export default function ChatUI() {
       id: `user-${Date.now()}`,
       role: "user",
       content: trimmed,
+      fileName: fileName,
       timestamp: new Date(),
     };
     setMessages((prev) => [...prev, userMessage]);
     setInput("");
+    setFile(null);
     setError(null);
     setIsLoading(true);
 
@@ -79,34 +113,39 @@ export default function ChatUI() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ message: trimmed }),
+        body: JSON.stringify({ message: trimmed, fileName, fileBase64 }),
       });
 
-      if (res.status === 401) {
-        // Token is invalid — clear it and redirect
-        localStorage.removeItem("access_token");
-        window.location.href = "/";
+
+      if (!res.ok) {
+        let errorMsg = "Failed to get response";
+        try {
+          const errData = await res.json();
+          if (errData.error) errorMsg = errData.error;
+        } catch (_) { }
+        throw new Error(errorMsg);
+      }
+
+      const data = (await res.json()) as { reply?: string, async?: boolean };
+
+      if (data.async) {
+        // Leave isLoading as true, let the polling pick up the result
         return;
       }
 
-      if (!res.ok) {
-        throw new Error("Failed to get response");
+      if (data.reply) {
+        const assistantMessage: Message = {
+          id: `assistant-${Date.now()}`,
+          role: "assistant",
+          content: data.reply,
+          timestamp: new Date(),
+        };
+        setMessages((prev) => [...prev, assistantMessage]);
       }
-
-      const data = (await res.json()) as { reply: string };
-
-      const assistantMessage: Message = {
-        id: `assistant-${Date.now()}`,
-        role: "assistant",
-        content: data.reply,
-        timestamp: new Date(),
-      };
-      setMessages((prev) => [...prev, assistantMessage]);
-    } catch {
-      setError("Failed to send message. Please try again.");
-    } finally {
+      setIsLoading(false);
+    } catch (err: any) {
+      setError(err?.message || "Failed to send message. Please try again.");
       setIsLoading(false);
     }
   };
@@ -120,7 +159,6 @@ export default function ChatUI() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem("access_token");
     window.location.href = "/";
   };
 
@@ -179,7 +217,15 @@ export default function ChatUI() {
             <div
               className={`chat-bubble ${msg.role === "user" ? "chat-bubble-user" : "chat-bubble-assistant"}`}
             >
-              <p className="chat-bubble-text">{msg.content}</p>
+              {msg.fileName && (
+                <div className="chat-bubble-file" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: msg.content ? '0.5rem' : '0', padding: '0.5rem', backgroundColor: 'rgba(0,0,0,0.1)', borderRadius: '0.25rem', fontSize: '0.875rem' }}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.182 15.182a4.5 4.5 0 01-6.364 0 4.5 4.5 0 010-6.364L12 5.636a3 3 0 114.243 4.243l-6.364 6.364a1.5 1.5 0 11-2.121-2.121l5.656-5.656" />
+                  </svg>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' }}>{msg.fileName}</span>
+                </div>
+              )}
+              {msg.content && <p className="chat-bubble-text">{msg.content}</p>}
               <time className="chat-bubble-time">
                 {msg.timestamp.toLocaleTimeString([], {
                   hour: "2-digit",
@@ -227,7 +273,35 @@ export default function ChatUI() {
 
       {/* Input area */}
       <footer className="chat-input-area">
+        {file && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.5rem 1rem', background: 'var(--surface-sunken)', borderRadius: '0.5rem', marginBottom: '0.5rem', fontSize: '0.875rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="16" height="16">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.182 15.182a4.5 4.5 0 01-6.364 0 4.5 4.5 0 010-6.364L12 5.636a3 3 0 114.243 4.243l-6.364 6.364a1.5 1.5 0 11-2.121-2.121l5.656-5.656" />
+              </svg>
+              {file.name}
+            </div>
+            <button onClick={() => setFile(null)} style={{ background: 'none', border: 'none', color: 'var(--foreground-muted)', cursor: 'pointer' }}>✕</button>
+          </div>
+        )}
         <div className="chat-input-wrapper">
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={(e) => setFile(e.target.files?.[0] || null)}
+            style={{ display: 'none' }}
+            accept=".xlsx,.xls,.csv"
+          />
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '2.5rem', height: '2.5rem', borderRadius: '50%', background: 'transparent', border: 'none', color: 'var(--foreground-muted)', cursor: 'pointer', transition: 'color 0.2s', padding: 0 }}
+            title="Attach Excel File"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" width="20" height="20">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15.182 15.182a4.5 4.5 0 01-6.364 0 4.5 4.5 0 010-6.364L12 5.636a3 3 0 114.243 4.243l-6.364 6.364a1.5 1.5 0 11-2.121-2.121l5.656-5.656" />
+            </svg>
+          </button>
           <textarea
             ref={inputRef}
             value={input}
@@ -241,7 +315,7 @@ export default function ChatUI() {
           />
           <button
             onClick={sendMessage}
-            disabled={isLoading || !input.trim()}
+            disabled={isLoading || (!input.trim() && !file)}
             className="chat-send-button"
             id="send-message-button"
           >

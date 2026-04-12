@@ -3,13 +3,9 @@
 import { useState } from "react";
 
 /**
- * PricingCard — the main CTA component on the landing page.
+ * AccessCard — the main CTA component on the landing page.
  *
- * Handles the full Razorpay checkout flow:
- * 1. Creates an order via our API
- * 2. Opens the Razorpay checkout modal
- * 3. On success, verifies the payment server-side
- * 4. Stores the access token and redirects to /chat
+ * Provides direct access to the AI chat interface.
  */
 
 interface PricingFeature {
@@ -27,99 +23,11 @@ const FEATURES: PricingFeature[] = [
 
 export default function PricingCard() {
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  const handlePayment = async () => {
+  const handlePayment = () => {
     setLoading(true);
-    setError(null);
-
-    try {
-      // Step 1: Create an order on our server
-      const orderRes = await fetch("/api/razorpay/create-order", {
-        method: "POST",
-      });
-
-      if (!orderRes.ok) {
-        throw new Error("Failed to create order. Please try again.");
-      }
-
-      const orderData = (await orderRes.json()) as {
-        orderId: string;
-        amount: number;
-        currency: string;
-      };
-
-      // Step 2: Check if Razorpay SDK is loaded
-      if (typeof window.Razorpay === "undefined") {
-        throw new Error(
-          "Payment system is loading. Please wait a moment and try again."
-        );
-      }
-
-      // Step 3: Open the Razorpay checkout modal
-      const razorpay = new window.Razorpay({
-        key: process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ?? "",
-        amount: orderData.amount,
-        currency: orderData.currency,
-        name: "AI Chat Agent",
-        description: "Lifetime access to AI Chat",
-        order_id: orderData.orderId,
-        handler: async (response: RazorpayPaymentResponse) => {
-          // Step 4: Verify payment on our server
-          try {
-            const verifyRes = await fetch("/api/razorpay/verify-payment", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-              }),
-            });
-
-            if (!verifyRes.ok) {
-              throw new Error("Payment verification failed.");
-            }
-
-            const verifyData = (await verifyRes.json()) as {
-              token: string;
-              success: boolean;
-            };
-
-            // Step 5: Store token and redirect to chat
-            localStorage.setItem("access_token", verifyData.token);
-            window.location.href = "/chat";
-          } catch (verifyError) {
-            setError(
-              verifyError instanceof Error
-                ? verifyError.message
-                : "Payment verification failed."
-            );
-            setLoading(false);
-          }
-        },
-        prefill: {
-          name: "",
-          email: "",
-          contact: "",
-        },
-        theme: {
-          color: "#7c3aed",
-        },
-        modal: {
-          ondismiss: () => {
-            setLoading(false);
-          },
-        },
-      });
-
-      razorpay.open();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Something went wrong."
-      );
-      setLoading(false);
-    }
+    // Directly go to chat page
+    window.location.href = "/chat";
   };
 
   return (
@@ -134,14 +42,12 @@ export default function PricingCard() {
           Most Popular
         </div>
 
-        {/* Price */}
         <div className="pricing-header">
           <h2 className="pricing-title">Pro Access</h2>
           <div className="pricing-amount">
-            <span className="pricing-currency">₹</span>
-            <span className="pricing-value">9</span>
+            <span className="pricing-value" style={{ fontSize: '2rem' }}>Free Trial</span>
           </div>
-          <p className="pricing-period">one-time payment</p>
+          <p className="pricing-period">unlimited access</p>
         </div>
 
         {/* Divider */}
@@ -195,27 +101,14 @@ export default function PricingCard() {
               Processing...
             </span>
           ) : (
-            "Get Access →"
+            "Start Chatting →"
           )}
         </button>
 
-        {/* Error display */}
-        {error && (
-          <p className="pricing-error" role="alert">
-            {error}
-          </p>
-        )}
 
-        {/* Trust badge */}
+
         <p className="pricing-trust">
-          <svg className="pricing-lock-icon" viewBox="0 0 20 20" fill="currentColor">
-            <path
-              fillRule="evenodd"
-              d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z"
-              clipRule="evenodd"
-            />
-          </svg>
-          Secured by Razorpay
+          Access granted directly
         </p>
       </div>
     </div>

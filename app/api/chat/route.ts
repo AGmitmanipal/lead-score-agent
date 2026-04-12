@@ -14,10 +14,11 @@
  */
 
 import { NextResponse } from "next/server";
-import { isTokenValid } from "@/lib/tokenStore";
 
 interface ChatRequestBody {
-  message: string;
+  message?: string;
+  fileName?: string;
+  fileBase64?: string;
 }
 
 interface N8nResponse {
@@ -25,23 +26,7 @@ interface N8nResponse {
 }
 
 export async function POST(request: Request) {
-  // Extract and validate the Bearer token
-  const authHeader = request.headers.get("Authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    return NextResponse.json(
-      { error: "Missing or invalid authorization header" },
-      { status: 401 }
-    );
-  }
-
-  const token = authHeader.slice(7); // Remove "Bearer " prefix
-
-  if (!isTokenValid(token)) {
-    return NextResponse.json(
-      { error: "Invalid or unconfirmed access token" },
-      { status: 401 }
-    );
-  }
+  // Token validation removed to grant direct access to the agent.
 
   // Parse the message from the request body
   let body: ChatRequestBody;
@@ -54,9 +39,12 @@ export async function POST(request: Request) {
     );
   }
 
-  if (!body.message || typeof body.message !== "string" || body.message.trim().length === 0) {
+  const hasMessage = body.message && typeof body.message === "string" && body.message.trim().length > 0;
+  const hasFile = !!body.fileBase64;
+
+  if (!hasMessage && !hasFile) {
     return NextResponse.json(
-      { error: "Message is required" },
+      { error: "Message or file is required" },
       { status: 400 }
     );
   }
@@ -76,26 +64,57 @@ export async function POST(request: Request) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        message: body.message.trim(),
-        userId: token,
+        message: body.message ? body.message.trim() : "I have attached a file for you to process.",
+        fileName: body.fileName,
+        fileBase64: body.fileBase64,
+        userId: "demo-user",
       }),
     });
 
     if (!n8nResponse.ok) {
-      console.error("n8n webhook returned non-OK status:", n8nResponse.status);
+      let errorText = "";
+      try {
+        errorText = await n8nResponse.text();
+      } catch (e) {
+        errorText = "Could not parse n8n error response";
+      }
+      console.error("n8n webhook returned non-OK status:", n8nResponse.status, errorText);
       return NextResponse.json(
-        { error: "Failed to get AI response" },
+        { error: `n8n webhook failed (Status: ${n8nResponse.status}). Details: ${errorText.slice(0, 200)}` },
         { status: 502 }
       );
     }
 
-    const data = (await n8nResponse.json()) as N8nResponse;
+    let responseText = "";
+    try {
+      responseText = await n8nResponse.text();
+    } catch {}
+
+    if (!responseText || responseText.trim() === "") {
+      // If ok but empty text, n8n accepted it as a background job! 
+      return NextResponse.json({ async: true });
+    }
+
+    let data: N8nResponse;
+    try {
+      data = JSON.parse(responseText);
+    } catch (e) {
+      if (responseText.includes("Workflow was started")) {
+        // Known n8n successful async job response
+        return NextResponse.json({ async: true });
+      }
+
+      return NextResponse.json(
+        { error: `n8n did not return valid JSON. It returned: ${responseText.slice(0, 100)}` },
+        { status: 502 }
+      );
+    }
 
     return NextResponse.json({ reply: data.reply || "No response from AI agent." });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Error calling n8n webhook:", error);
     return NextResponse.json(
-      { error: "Failed to reach AI service" },
+      { error: `Failed to reach n8n AI service: ${error?.message || "Unknown error"}` },
       { status: 502 }
     );
   }
