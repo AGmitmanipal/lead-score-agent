@@ -29,6 +29,25 @@ import {
   DEFAULT_BUSINESS_CONTEXT,
   DEFAULT_SCORING_CRITERIA,
 } from "@/lib/demoData";
+import {
+  createLocalArchive,
+  createLocalJob,
+  deleteLocalJob,
+  getLocalJob,
+  getLocalLeads,
+  getSavedSettings,
+  importLocalArchive,
+  listLocalJobs,
+  recoverInterruptedJobs,
+  saveLocalJob,
+  saveLocalJobProgress,
+  saveSettings,
+} from "@/lib/browserStorage";
+import { normalizeCriteriaWeights } from "@/lib/criterionWeights";
+import { buildExportCsv } from "@/lib/exportCsv";
+import { getJobStatusForLeads, summarizeLeads, withUpdatedJob } from "@/lib/jobState";
+import { applyMappingAndDetectDuplicates } from "@/lib/leadMapping";
+import { ColumnMappingSchema, CriteriaListSchema } from "@/lib/validation";
 import type {
   ColumnMapping,
   JobRecord,
@@ -62,6 +81,7 @@ interface ParsedPreview {
   headers: string[];
   rowCount: number;
   previewRows: Array<Record<string, string>>;
+  rows: Array<Record<string, string>>;
   suggestedMapping: ColumnMapping;
   isDemo: boolean;
 }
@@ -142,6 +162,7 @@ export default function LeadScoreApp() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitWarning, setSubmitWarning] = useState<string | null>(null);
+  const [settingsReady, setSettingsReady] = useState(false);
 
   // Jobs & Results State
   const [jobs, setJobs] = useState<JobRecord[]>([]);
@@ -151,6 +172,7 @@ export default function LeadScoreApp() {
   const [loadingJob, setLoadingJob] = useState(false);
   const [jobError, setJobError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
+  const [storageError, setStorageError] = useState<string | null>(null);
 
   // Filters & Sorting
   const [search, setSearch] = useState("");
@@ -171,6 +193,8 @@ export default function LeadScoreApp() {
   const [chatLoading, setChatLoading] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const archiveInputRef = useRef<HTMLInputElement>(null);
+  const runningJobsRef = useRef<Set<string>>(new Set());
 
   const totalRawWeight = useMemo(
     () => criteria.reduce((sum, c) => sum + (Number(c.weight) || 0), 0),
@@ -195,13 +219,15 @@ export default function LeadScoreApp() {
 
   const loadJobs = useCallback(async () => {
     try {
-      const res = await fetch("/api/jobs");
-      if (!res.ok) return;
-      const data = (await res.json()) as { jobs: JobRecord[] };
-      setJobs(data.jobs);
-      return data.jobs;
-    } catch {
-      return undefined;
+      const savedJobs = await listLocalJobs();
+      setJobs(savedJobs);
+      setStorageError(null);
+      return savedJobs;
+    } catch (err: unknown) {
+      setStorageError(
+        err instanceof Error ? err.message : "Could not read browser storage."
+      );
+      return [];
     }
   }, []);
 
@@ -209,21 +235,21 @@ export default function LeadScoreApp() {
     if (!silent) setLoadingJob(true);
     setJobError(null);
     try {
-      const res = await fetch(`/api/jobs/${jobId}`);
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || "Could not load job details.");
-      }
-      const data = (await res.json()) as {
-        job: JobRecord;
-        leads: LeadResultRecord[];
+      const [job, savedLeads] = await Promise.all([
+        getLocalJob(jobId),
+        getLocalLeads(jobId),
+      ]);
+      if (!job) throw new Error("This job is not present in this browser.");
+      const data = {
+        ...job,
+        stats: summarizeLeads(savedLeads),
       };
-      setActiveJob(data.job);
-      setLeads(data.leads);
+      setActiveJob(data);
+      setLeads(savedLeads);
       setJobs((prev) => {
-        const exists = prev.some((j) => j.id === data.job.id);
-        if (!exists) return [data.job, ...prev];
-        return prev.map((j) => (j.id === data.job.id ? data.job : j));
+        const exists = prev.some((j) => j.id === data.id);
+        if (!exists) return [data, ...prev];
+        return prev.map((j) => (j.id === data.id ? data : j));
       });
     } catch (err: unknown) {
       setJobError(err instanceof Error ? err.message : "Failed to load job");
@@ -234,22 +260,45 @@ export default function LeadScoreApp() {
 
   useEffect(() => {
     void loadSystemStatus();
-    void loadJobs();
-  }, [loadSystemStatus, loadJobs]);
+    void (async () => {
+      try {
+        const settings = await getSavedSettings();
+        if (settings) {
+          setCriteria(settings.criteria);
+          setBusinessContext(settings.businessContext);
+          setScoringMode(settings.scoringMode);
+          setResearchDisclosureAccepted(settings.researchDisclosureAccepted);
+        }
+        setJobs(await recoverInterruptedJobs());
+      } catch (err: unknown) {
+        setStorageError(
+          err instanceof Error ? err.message : "Could not initialize browser storage."
+        );
+      } finally {
+        setSettingsReady(true);
+      }
+    })();
+  }, [loadSystemStatus]);
 
-  // Poll active job while queued or processing
   useEffect(() => {
-    if (!activeJobId) return;
-    const isRunning =
-      activeJob?.status === "queued" || activeJob?.status === "processing";
-    if (!isRunning) return;
-
-    const timer = setInterval(() => {
-      void loadJobDetail(activeJobId, true);
-    }, 1500);
-
-    return () => clearInterval(timer);
-  }, [activeJobId, activeJob?.status, loadJobDetail]);
+    if (!settingsReady) return;
+    const timer = setTimeout(() => {
+      void saveSettings({
+        criteria: criteria.map((criterion) => ({
+          ...criterion,
+          weight: Number.isFinite(criterion.weight) ? criterion.weight : 0,
+        })),
+        businessContext,
+        scoringMode,
+        researchDisclosureAccepted,
+      }).catch((err: unknown) => {
+        setStorageError(
+          err instanceof Error ? err.message : "Could not save settings in this browser."
+        );
+      });
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [settingsReady, criteria, businessContext, scoringMode, researchDisclosureAccepted]);
 
   const handleFileChange = async (file: File | undefined) => {
     if (!file) return;
@@ -330,66 +379,260 @@ export default function LeadScoreApp() {
     setCriteria((prev) => prev.filter((_, i) => i !== idx));
   };
 
+  const publishJob = useCallback((job: JobRecord, nextLeads: LeadResultRecord[]) => {
+    setActiveJob(job);
+    setLeads(nextLeads);
+    setJobs((prev) => {
+      const exists = prev.some((savedJob) => savedJob.id === job.id);
+      return exists
+        ? prev.map((savedJob) => (savedJob.id === job.id ? job : savedJob))
+        : [job, ...prev];
+    });
+  }, []);
+
+  const runJob = useCallback(async (jobId: string, leadIds?: string[]) => {
+    if (runningJobsRef.current.has(jobId)) return;
+    runningJobsRef.current.add(jobId);
+    setRetrying(true);
+    setJobError(null);
+
+    try {
+      const storedJob = await getLocalJob(jobId);
+      if (!storedJob) throw new Error("This job is not present in this browser.");
+      let storedLeads = await getLocalLeads(jobId);
+      const selected = storedLeads.filter((lead) =>
+        leadIds
+          ? leadIds.includes(lead.leadId) && lead.status === "pending"
+          : lead.status === "pending"
+      );
+      if (selected.length === 0) {
+        setJobError("There are no unfinished leads to score.");
+        return;
+      }
+
+      let job = withUpdatedJob(storedJob, storedLeads, "processing", null);
+      await saveLocalJob(job);
+      publishJob(job, storedLeads);
+
+      for (const lead of selected) {
+        const processingLead: LeadResultRecord = {
+          ...lead,
+          status: "processing",
+          attempts: lead.attempts + 1,
+          errorMessage: null,
+          updatedAt: new Date().toISOString(),
+        };
+        storedLeads = storedLeads.map((item) =>
+          item.leadId === lead.leadId ? processingLead : item
+        );
+        job = withUpdatedJob(job, storedLeads, "processing", null);
+        await saveLocalJobProgress(job, processingLead);
+        publishJob(job, storedLeads);
+
+        let updatedLead: LeadResultRecord;
+        try {
+          const response = await fetch("/api/score", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              leadId: lead.leadId,
+              mappedData: lead.mappedData,
+              originalData: lead.originalData,
+              criteria: job.criteria,
+              businessContext: job.businessContext,
+              isDuplicate: lead.isDuplicate,
+              duplicateOfRow: lead.duplicateOfRow ?? null,
+              researchEnabled: job.researchEnabled,
+              researchDisclosureAccepted: job.researchDisclosureAccepted,
+              performResearch:
+                job.researchEnabled &&
+                lead.rowIndex <= (systemStatus?.limits.maxWebResearchLeads ?? 0),
+            }),
+          });
+          const data = (await response.json()) as {
+            result?: Pick<
+              LeadResultRecord,
+              | "status"
+              | "finalScore"
+              | "priority"
+              | "explanation"
+              | "criterionEvaluations"
+              | "userProvidedFacts"
+              | "researchFindings"
+              | "modelInferences"
+              | "missingInformation"
+              | "reviewReason"
+              | "providerUsed"
+            >;
+            error?: string;
+          };
+          if (!response.ok || !data.result) {
+            throw new Error(data.error || "The scoring server rejected this lead.");
+          }
+          updatedLead = {
+            ...processingLead,
+            ...data.result,
+            updatedAt: new Date().toISOString(),
+          };
+          job = { ...job, provider: updatedLead.providerUsed };
+        } catch (error: unknown) {
+          updatedLead = {
+            ...processingLead,
+            status: "failed",
+            finalScore: null,
+            priority: "needs_review",
+            explanation: "Lead scoring failed due to a processing error.",
+            criterionEvaluations: [],
+            userProvidedFacts: [],
+            researchFindings: [],
+            modelInferences: [],
+            missingInformation: [],
+            reviewReason: "Processing failed — retry this row.",
+            errorMessage:
+              error instanceof Error ? error.message : "Lead scoring failed.",
+            updatedAt: new Date().toISOString(),
+          };
+        }
+
+        storedLeads = storedLeads.map((item) =>
+          item.leadId === updatedLead.leadId ? updatedLead : item
+        );
+        job = withUpdatedJob(job, storedLeads, "processing", null);
+        await saveLocalJobProgress(job, updatedLead);
+        publishJob(job, storedLeads);
+      }
+
+      const finalStatus = getJobStatusForLeads(storedLeads);
+      const hasPending = storedLeads.some(
+        (lead) => lead.status === "pending" || lead.status === "processing"
+      );
+      const finalError = hasPending
+        ? "Some leads are unfinished. Resume scoring to continue."
+        : storedLeads.some((lead) => lead.status === "failed")
+          ? "One or more leads failed. Their completed results are saved; retry failed leads."
+          : null;
+      job = withUpdatedJob(job, storedLeads, finalStatus, finalError);
+      await saveLocalJob(job);
+      publishJob(job, storedLeads);
+      setStorageError(null);
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : "Could not save job progress.";
+      setJobError(message);
+      setStorageError(message);
+    } finally {
+      runningJobsRef.current.delete(jobId);
+      setRetrying(runningJobsRef.current.size > 0);
+    }
+  }, [publishJob, systemStatus?.limits.maxWebResearchLeads]);
+
   const handleCreateJob = async () => {
     if (!preview) return;
     if (totalRawWeight <= 0) {
       setSubmitError("Total criterion weights must be greater than zero.");
       return;
     }
-
+    const preparedCriteria = criteria.map((criterion) => ({
+      ...criterion,
+      weight: Math.max(0.1, Number(criterion.weight) || 0.1),
+    }));
+    const validatedCriteria = CriteriaListSchema.safeParse(preparedCriteria);
+    if (!validatedCriteria.success) {
+      setSubmitError(validatedCriteria.error.issues[0]?.message || "Invalid scoring criteria.");
+      return;
+    }
+    const validatedMapping = ColumnMappingSchema.safeParse(columnMapping);
+    if (!validatedMapping.success) {
+      setSubmitError("Column mapping is invalid.");
+      return;
+    }
+    if (businessContext.trim().length > 2000) {
+      setSubmitError("Business context must be 2,000 characters or fewer.");
+      return;
+    }
+    if (jobName.trim().length > 120) {
+      setSubmitError("Job name must be 120 characters or fewer.");
+      return;
+    }
+    if (scoringMode === "web_research" && !researchDisclosureAccepted) {
+      setSubmitError("Please accept the external data-sharing disclosure to use web research.");
+      return;
+    }
     setSubmitting(true);
     setSubmitError(null);
     setSubmitWarning(null);
 
     try {
-      const options = {
+      const mappedRows = applyMappingAndDetectDuplicates(preview.rows, columnMapping);
+      const now = new Date().toISOString();
+      const jobId = `job_${crypto.randomUUID()}`;
+      const normalizedCriteria = normalizeCriteriaWeights(validatedCriteria.data);
+      let effectiveScoringMode = scoringMode;
+      if (scoringMode === "web_research" && !systemStatus?.webResearchConfigured) {
+        effectiveScoringMode = "upload_only";
+        setSubmitWarning(
+          "Web research is not configured on the server. This job will use uploaded data only."
+        );
+      }
+      const provider = systemStatus?.activeProvider || "mock";
+      const localJob: JobRecord = {
+        id: jobId,
         name: jobName.trim() || `Lead Score — ${preview.fileName}`,
-        businessContext,
-        scoringMode,
+        fileName: preview.fileName,
+        status: "queued",
+        scoringMode: effectiveScoringMode,
+        provider,
+        businessContext: businessContext.trim(),
+        criteria: normalizedCriteria,
+        columnMapping: validatedMapping.data,
+        originalHeaders: preview.headers,
+        researchEnabled: effectiveScoringMode === "web_research",
         researchDisclosureAccepted,
-        criteria: criteria.map((c) => ({
-          ...c,
-          weight: Math.max(0.1, Number(c.weight) || 0.1),
-        })),
-        columnMapping,
-        useDemo: preview.isDemo,
+        errorMessage: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+        stats: summarizeLeads([]),
       };
-
-      let res: Response;
-      if (preview.isDemo) {
-        res = await fetch("/api/jobs", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(options),
-        });
-      } else {
-        if (!selectedFile) {
-          throw new Error("Please re-select your CSV or Excel file.");
-        }
-        const fd = new FormData();
-        fd.append("file", selectedFile);
-        fd.append("options", JSON.stringify(options));
-        res = await fetch("/api/jobs", { method: "POST", body: fd });
-      }
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to create scoring job.");
-      }
-
-      if (data.warning) {
-        setSubmitWarning(data.warning);
-      }
-
-      const createdJob = data.job as JobRecord;
-      setJobs((prev) => [createdJob, ...prev]);
-      setActiveJobId(createdJob.id);
-      setActiveJob(createdJob);
+      const localLeads: LeadResultRecord[] = mappedRows.map((mapped) => ({
+        id: `res_${crypto.randomUUID()}`,
+        jobId,
+        leadId: `lead_${mapped.rowIndex}_${crypto.randomUUID().slice(0, 8)}`,
+        rowIndex: mapped.rowIndex,
+        status: "pending",
+        originalData: mapped.originalData,
+        mappedData: mapped.mappedData,
+        isDuplicate: mapped.isDuplicate,
+        duplicateOfRow: mapped.duplicateOfRow,
+        finalScore: null,
+        priority: "needs_review",
+        explanation: "",
+        criterionEvaluations: [],
+        userProvidedFacts: [],
+        researchFindings: [],
+        modelInferences: [],
+        missingInformation: [],
+        reviewReason: null,
+        errorMessage: null,
+        providerUsed: provider,
+        attempts: 0,
+        updatedAt: now,
+      }));
+      const populatedJob = {
+        ...localJob,
+        stats: summarizeLeads(localLeads),
+      };
+      await createLocalJob(populatedJob, localLeads);
+      publishJob(populatedJob, localLeads);
+      setActiveJobId(jobId);
       setChatMessages([]);
       setView("jobs");
-      await loadJobDetail(createdJob.id);
-    } catch (err: unknown) {
-      setSubmitError(err instanceof Error ? err.message : "Job creation failed");
+      setStorageError(null);
+      void runJob(jobId);
+    } catch (error: unknown) {
+      setSubmitError(
+        error instanceof Error ? error.message : "Could not save the scoring job."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -400,41 +643,120 @@ export default function LeadScoreApp() {
     setRetrying(true);
     setJobError(null);
     try {
-      const res = await fetch(`/api/jobs/${activeJobId}/retry`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(leadIds ? { leadIds } : {}),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error(body.error || "Retry request failed.");
+      const storedJob = await getLocalJob(activeJobId);
+      if (!storedJob) throw new Error("This job is not present in this browser.");
+      const storedLeads = await getLocalLeads(activeJobId);
+      const retryable = storedLeads.filter(
+        (lead) =>
+          (!leadIds || leadIds.includes(lead.leadId)) &&
+          (lead.status === "failed" || lead.status === "needs_review")
+      );
+      if (retryable.length === 0) {
+        setJobError("No failed or review leads are available to retry.");
+        return;
       }
-      await loadJobDetail(activeJobId, true);
-    } catch (err: unknown) {
-      setJobError(err instanceof Error ? err.message : "Retry failed");
+      let nextLeads = storedLeads;
+      for (const lead of retryable) {
+        const pendingLead = {
+          ...lead,
+          status: "pending" as const,
+          errorMessage: null,
+          reviewReason: null,
+          updatedAt: new Date().toISOString(),
+        };
+        nextLeads = nextLeads.map((item) =>
+          item.leadId === lead.leadId ? pendingLead : item
+        );
+        const nextJob = withUpdatedJob(storedJob, nextLeads, "queued", null);
+        await saveLocalJobProgress(nextJob, pendingLead);
+        publishJob(nextJob, nextLeads);
+      }
+      await runJob(activeJobId, retryable.map((lead) => lead.leadId));
+    } catch (error: unknown) {
+      setJobError(error instanceof Error ? error.message : "Retry failed.");
     } finally {
-      setRetrying(false);
+      setRetrying(runningJobsRef.current.size > 0);
     }
   };
 
   const handleDeleteJob = async (jobId: string) => {
     try {
-      const res = await fetch(`/api/jobs/${jobId}`, { method: "DELETE" });
-      if (!res.ok) return;
-      setJobs((prev) => prev.filter((j) => j.id !== jobId));
+      await deleteLocalJob(jobId);
+      setJobs((prev) => prev.filter((job) => job.id !== jobId));
       if (activeJobId === jobId) {
         setActiveJobId(null);
         setActiveJob(null);
         setLeads([]);
         setDetailLead(null);
       }
-    } catch {
-      // ignore
+    } catch (error: unknown) {
+      setStorageError(
+        error instanceof Error ? error.message : "Could not delete the saved job."
+      );
+    }
+  };
+
+  const handleExportCsv = (job: JobRecord, jobLeads: LeadResultRecord[]) => {
+    const csv = buildExportCsv(job, jobLeads);
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    const safeBase = job.fileName
+      .replace(/\.(csv|xlsx)$/i, "")
+      .replace(/[^a-zA-Z0-9_-]+/g, "_")
+      .slice(0, 60);
+    link.download = `${safeBase || "leads"}_scored.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExportArchive = async () => {
+    try {
+      const archive = await createLocalArchive();
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(archive, null, 2)], { type: "application/json" })
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "lead-score-browser-backup.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStorageError(null);
+    } catch (error: unknown) {
+      setStorageError(
+        error instanceof Error ? error.message : "Could not export browser data."
+      );
+    }
+  };
+
+  const handleImportArchive = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const count = await importLocalArchive(JSON.parse(await file.text()) as unknown);
+      const importedSettings = await getSavedSettings();
+      if (importedSettings) {
+        setCriteria(importedSettings.criteria);
+        setBusinessContext(importedSettings.businessContext);
+        setScoringMode(importedSettings.scoringMode);
+        setResearchDisclosureAccepted(importedSettings.researchDisclosureAccepted);
+      }
+      setJobs(await recoverInterruptedJobs());
+      setStorageError(
+        count === 0
+          ? "The backup contains no jobs."
+          : `Imported ${count} job(s) into this browser. Existing jobs with matching IDs were replaced.`
+      );
+    } catch (error: unknown) {
+      setStorageError(
+        error instanceof Error ? error.message : "Could not import this backup."
+      );
+    } finally {
+      if (archiveInputRef.current) archiveInputRef.current.value = "";
     }
   };
 
   const handleSendChat = async () => {
-    if (!activeJobId || !chatInput.trim() || chatLoading) return;
+    if (!activeJob || !chatInput.trim() || chatLoading) return;
     const msg = chatInput.trim();
     setChatMessages((prev) => [...prev, { role: "user", text: msg }]);
     setChatInput("");
@@ -443,22 +765,46 @@ export default function LeadScoreApp() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jobId: activeJobId, message: msg }),
+        body: JSON.stringify({
+          job: {
+            name: activeJob.name,
+            fileName: activeJob.fileName,
+            status: activeJob.status,
+            provider: activeJob.provider,
+            businessContext: activeJob.businessContext,
+            stats: activeJob.stats,
+            criteria: activeJob.criteria,
+          },
+          leads: leads.slice(0, 40).map((lead) => ({
+            rowIndex: lead.rowIndex,
+            mappedData: {
+              name: lead.mappedData.name,
+              company: lead.mappedData.company,
+              title: lead.mappedData.title,
+            },
+            status: lead.status,
+            finalScore: lead.finalScore,
+            priority: lead.priority,
+            isDuplicate: lead.isDuplicate,
+            explanation: lead.explanation,
+            missingInformation: lead.missingInformation,
+            reviewReason: lead.reviewReason,
+          })),
+          message: msg,
+        }),
       });
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Chat request failed.");
-      }
+      if (!res.ok) throw new Error(data.error || "Chat request failed.");
       setChatMessages((prev) => [
         ...prev,
         { role: "assistant", text: data.reply, provider: data.provider },
       ]);
-    } catch (err: unknown) {
+    } catch (error: unknown) {
       setChatMessages((prev) => [
         ...prev,
         {
           role: "assistant",
-          text: `Error: ${err instanceof Error ? err.message : "Request failed"}`,
+          text: `Error: ${error instanceof Error ? error.message : "Request failed"}`,
         },
       ]);
     } finally {
@@ -586,6 +932,29 @@ export default function LeadScoreApp() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
+        {storageError && (
+          <div className="mb-5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-100 flex items-start justify-between gap-3">
+            <span>{storageError}</span>
+            <button
+              type="button"
+              onClick={() => setStorageError(null)}
+              className="text-amber-100/70 hover:text-white"
+              aria-label="Dismiss browser storage message"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        <div className="mb-5 rounded-xl border border-sky-500/20 bg-sky-500/[0.06] p-4 text-xs text-sky-100/90 leading-relaxed">
+          <strong className="text-sky-100">Stored in this browser only.</strong>{" "}
+          Jobs, leads, settings, and results use this browser&apos;s IndexedDB. They do
+          not sync to another device or browser and can be deleted if browser storage
+          is cleared. Export your results or backup before clearing it. Scoring runs
+          only while this page is open; closing the page pauses unfinished leads,
+          while results already saved remain here. Scoring sends one lead at a time to
+          this app&apos;s server; with Gemini enabled, the server forwards lead data and
+          criteria to Google. API keys remain server-side.
+        </div>
         {view === "create" ? (
           <div className="space-y-6">
             {/* Clean Hero */}
@@ -1071,14 +1440,14 @@ export default function LeadScoreApp() {
                       .{" "}
                       {systemStatus?.activeProvider === "gemini"
                         ? "Submitted lead rows and criteria are sent server-side to Google Gemini during scoring."
-                        : "Local rule-based mode is active — no data leaves your machine."}
+                        : "Rule-based scoring runs on the app server; no external scoring API is called."}
                     </span>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => void handleCreateJob()}
-                    disabled={submitting}
+                    disabled={submitting || !settingsReady}
                     className="inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-sm font-medium shadow-lg shadow-indigo-600/25 transition-all disabled:opacity-50 shrink-0"
                   >
                     {submitting ? (
@@ -1086,6 +1455,8 @@ export default function LeadScoreApp() {
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Starting job...
                       </>
+                    ) : !settingsReady ? (
+                      "Loading browser settings..."
                     ) : (
                       <>
                         Start scoring job
@@ -1104,15 +1475,45 @@ export default function LeadScoreApp() {
             <aside className="lg:col-span-3 space-y-3">
               <div className="flex items-center justify-between px-1">
                 <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Saved Jobs
+                  Saved Jobs <span className="normal-case">(this browser)</span>
                 </h2>
-                <button
-                  onClick={() => void loadJobs()}
-                  className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
-                  title="Refresh jobs"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <input
+                    ref={archiveInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(event) => void handleImportArchive(event.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => archiveInputRef.current?.click()}
+                    className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
+                    title="Import a JSON backup, including one exported from legacy SQLite"
+                    aria-label="Import backup"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" />
+                    <span className="text-[10px]">Import</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportArchive()}
+                    className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
+                    title="Export all jobs and results as JSON backup"
+                    aria-label="Export browser backup"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="text-[10px]">Backup</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void loadJobs()}
+                    className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/5 transition"
+                    title="Refresh jobs"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {jobs.length === 0 ? (
@@ -1149,8 +1550,9 @@ export default function LeadScoreApp() {
                             e.stopPropagation();
                             void handleDeleteJob(job.id);
                           }}
-                          className="text-slate-500 hover:text-rose-400 shrink-0 transition"
-                          title="Delete job"
+                          disabled={retrying}
+                          className="text-slate-500 hover:text-rose-400 shrink-0 transition disabled:opacity-40"
+                          title="Delete job from this browser"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1253,13 +1655,14 @@ export default function LeadScoreApp() {
                           <MessageSquare className="w-3.5 h-3.5" />
                           Ask about job
                         </button>
-                        <a
-                          href={`/api/jobs/${activeJob.id}/export`}
+                        <button
+                          type="button"
+                          onClick={() => handleExportCsv(activeJob, leads)}
                           className="inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white transition"
                         >
                           <Download className="w-3.5 h-3.5" />
                           Export CSV
-                        </a>
+                        </button>
                       </div>
                     </div>
 
@@ -1268,6 +1671,24 @@ export default function LeadScoreApp() {
                         {activeJob.errorMessage}
                       </div>
                     )}
+                    {activeJob.stats.totalLeads > activeJob.stats.processedCount &&
+                      activeJob.status !== "processing" && (
+                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.06] p-3 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            Unfinished leads are saved locally. Scoring does not run while
+                            this page is closed.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void runJob(activeJob.id)}
+                            disabled={retrying}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-medium hover:bg-amber-500/20 disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {retrying ? "Scoring..." : "Resume unfinished"}
+                          </button>
+                        </div>
+                      )}
 
                     {/* Progress */}
                     <div>
@@ -1609,7 +2030,7 @@ export default function LeadScoreApp() {
           </span>
           <span className="flex items-center gap-1.5">
             <ShieldCheck className="w-3.5 h-3.5 text-slate-500" />
-            Session-isolated SQLite storage
+            Browser-local IndexedDB storage
           </span>
         </div>
       </footer>
@@ -1824,7 +2245,8 @@ export default function LeadScoreApp() {
                       void handleRetryFailed([detailLead.leadId]);
                       setDetailLead(null);
                     }}
-                    className="px-3.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs font-medium hover:bg-amber-500/20 transition"
+                    disabled={retrying}
+                    className="px-3.5 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-200 text-xs font-medium hover:bg-amber-500/20 transition disabled:opacity-50"
                   >
                     Retry this lead
                   </button>

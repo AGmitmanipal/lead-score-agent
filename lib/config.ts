@@ -5,7 +5,7 @@ function isRealValue(val: string | undefined): boolean {
   const trimmed = val.trim();
   if (!trimmed) return false;
   if (
-    trimmed.includes("your_gemini_api_key_here") ||
+    /^your_.+_here$/i.test(trimmed) ||
     trimmed.includes("YourKey") ||
     trimmed.includes("change-this-") ||
     trimmed === "placeholder"
@@ -74,10 +74,6 @@ export function getLimits() {
       Math.max(0, Number(process.env.GEMINI_MAX_RETRIES ?? 2))
     ),
   };
-}
-
-export function getDatabasePath(): string {
-  return process.env.DATABASE_PATH?.trim() || "./data/lead-score.db";
 }
 
 export function getPublicSystemStatus() {

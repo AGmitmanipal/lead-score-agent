@@ -1,166 +1,120 @@
-# LeadIQ — Explainable Lead Scoring with Gemini API
+# LeadIQ — Explainable Lead Scoring
 
-LeadIQ is a free, full-stack portfolio project built with **Next.js (App Router)**, **TypeScript**, **Zod**, **SQLite (`node:sqlite`)**, and **Google Gemini (`@google/genai`)**. It lets you upload a CSV or Excel (`.xlsx`) lead list, map columns, customize scoring criteria and weights, and receive **explainable, evidence-backed heuristic lead scores** with CSV export.
+LeadIQ is a Next.js App Router lead-scoring app using TypeScript, Zod, and Google Gemini. Upload a CSV or Excel (`.xlsx`) list, map columns, customize criteria and weights, review evidence-backed scores, and export the results.
 
-> **Important honesty note:** Scores are **heuristic assessments** based on the uploaded data and your criteria. They are **not** guaranteed predictions of sales or conversion.
+> Scores are heuristic assessments based on the supplied lead data and criteria. They are not guaranteed predictions of sales or conversion.
 
-*(Note: Both Razorpay payment functionality and external n8n workflows have been intentionally removed so the architecture stays simple, direct, and free to use.)*
-
----
-
-## Architecture & End-to-End Flow
+## Architecture
 
 ```text
-Browser (Next.js App Router UI)
-  │
-  ├── 1. Upload CSV/.xlsx or load fictional demo ──► POST /api/parse
-  │      (detects columns, previews rows, suggests mapping)
-  │
-  ├── 2. Confirm mapping + criteria + weights ────► POST /api/jobs
-  │      (validates with Zod, detects duplicates, saves job + leads to SQLite,
-  │       returns 202 Accepted with signed HttpOnly session cookie)
-  │
-  ├── 3. Server-side async runner (lib/asyncJobRunner.ts)
-  │      ├── provider = "gemini" ► Direct Google Gemini API call (@google/genai)
-  │      │                         with timeout & bounded retry (429/5xx/timeout)
-  │      └── provider = "mock"   ► Deterministic local rule-based fallback
-  │                                (used when GEMINI_API_KEY is not set; clearly labeled)
-  │
-  ├── 4. Validate & score deterministically (lib/scoring.ts)
-  │      (Zod validates leadId + criterion scores [0–100 or null];
-  │       backend calculates weighted total; missing required scores -> `needs_review`)
-  │
-  ├── 5. Poll progress & review results ──────────► GET /api/jobs/[id]
-  │      (owner-verified by signed session cookie; retry via POST .../retry)
-  │
-  └── 6. Export CSV ──────────────────────────────► GET /api/jobs/[id]/export
-         (preserves original uploaded columns + formula-injection protection)
+Browser
+  ├── POST /api/parse       Parse and validate upload; return headers, preview, and rows
+  ├── IndexedDB             Store settings, jobs, leads, progress, and scoring results
+  ├── POST /api/score       Send one lead at a time to the server for scoring
+  └── POST /api/chat        Send a job summary for optional, request-only Q&A
+
+Next.js server
+  ├── Validate score requests and calculate final weighted scores
+  ├── Call Gemini with GEMINI_API_KEY held only in the server environment
+  └── Optionally call Tavily for disclosed public-company research
 ```
 
----
+Scoring is deterministic after the model returns criterion-level assessments:
 
-## How Scoring Works
+- Default criteria are Role & Decision Authority (30), Company & Industry Fit (25), Stated Need & Timing (30), and Actionable Contact Completeness (15).
+- Criterion weights are normalized to 100%. The server computes the weighted score rounded to one decimal place.
+- Missing required evidence is not silently treated as zero; it produces `needs_review`.
+- Priority defaults: High ≥ 75, Medium ≥ 50, Low < 50. These thresholds can be configured.
+- Gemini returns criterion scores and evidence, not the final score. Lead IDs, score ranges, and response structure are validated server-side.
+- Optional research sends only company, industry, and website/domain to Tavily after the disclosure is accepted; it does not send personal email addresses or notes.
 
-The backend — **not Gemini** — computes every final score:
+## Browser storage and job behavior
 
-1. Users define criteria (name, description, weight, required flag). Defaults:
-   - **Role & Decision Authority** (weight `30`)
-   - **Company & Industry Fit** (weight `25`)
-   - **Stated Need & Timing** (weight `30`)
-   - **Actionable Contact Completeness** (weight `15`)
-2. For each lead, Gemini returns structured JSON with:
-   - `leadId` (must match the requested lead)
-   - `criterionScores`: array of `{ criterionId, rawScore (0–100 or null), evidence, evidenceSource, missingInfo, uncertain }`
-   - `explanation`, `userProvidedFacts`, `modelInferences`, `missingInformation`
-3. Weights are normalized to sum to `100%` (preventing division by zero). The backend computes:
+Jobs, uploaded lead rows, criteria/settings, progress, and results are stored in IndexedDB for the current browser profile and application origin. They are not automatically synced to another device or browser. Clearing browser site data can delete them. There are no user accounts: people sharing the same browser profile and app origin share that local database.
 
-```text
-finalScore = sum(criterionScore × criterionWeight) / sum(criterionWeights)
-```
+The page sends one lead at a time to `/api/score` and saves each result before moving to the next lead. Completed results remain available if a later request fails. Failed leads can be retried; pending leads can be resumed. If the page closes, in-flight work stops and unfinished leads are marked for resumption when the app is opened again. **Jobs do not continue running after the browser closes.**
 
-rounded to **1 decimal place** (`0.1`).
+The Jobs view includes:
 
-4. **Missing data is never silently treated as zero:** if a required criterion returns `null` (insufficient evidence), is omitted, fails Zod validation, or the row lacks identifying fields, the backend sets `finalScore = null` and marks the lead `needs_review`.
-5. Priority thresholds (configurable via env vars):
-   - **High:** `75–100` (`PRIORITY_HIGH_THRESHOLD`)
-   - **Medium:** `50–74.9` (`PRIORITY_MEDIUM_THRESHOLD`)
-   - **Low:** below `50`
-   - **Needs review:** `finalScore` is `null`
+- Per-job CSV export, preserving the uploaded columns and guarding against spreadsheet formula injection.
+- Full JSON backup export and backup import for jobs, leads, scoring results, and saved scoring settings.
+- Per-job deletion from this browser.
 
----
+Chat is not saved as a server session or durable history. When used, the browser sends a bounded job summary and up to 40 leads to the server for a one-off answer. Gemini API keys are never sent to the browser.
 
-## Setup & Environment Variables
+## Setup
 
-### Requirements
-- **Node.js 22+** (tested on Node `v24.13.0`, which includes built-in `node:sqlite`)
-- **npm**
+Requirements: Node.js 22+ and npm.
 
-### Install & Run
-```bash
+```powershell
 npm install
-cp .env.local.example .env.local
+if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
 npm run dev
 ```
+
 Open `http://localhost:3000`.
 
-### Setting Up Gemini API
-1. Create a key at [Google AI Studio](https://aistudio.google.com/app/apikey).
-2. Add it to `.env.local` (server-side only — never prefix with `NEXT_PUBLIC_`):
-   ```env
-   GEMINI_API_KEY=your_actual_key_here
-   GEMINI_MODEL=gemini-2.5-flash
-   SCORING_PROVIDER=gemini
-   ```
-3. Verify connectivity:
-   ```bash
-   npm run test:gemini
-   ```
+### Environment variables
 
-When `GEMINI_API_KEY` is omitted or still a placeholder, the server runs in clearly labeled **Local Mock Mode** (`provider = "mock"`).
+Use placeholders in local configuration examples. Keep secrets in server-only environment variables; never prefix them with `NEXT_PUBLIC_`.
 
-### All Environment Variables
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | unset | Server-only key for Gemini scoring and Q&A |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model name |
+| `SCORING_PROVIDER` | auto | `gemini` when a valid key is configured; otherwise deterministic `mock` |
+| `TAVILY_API_KEY` | unset | Optional server-only key for disclosed company research |
+| `PRIORITY_HIGH_THRESHOLD` | `75` | Minimum score for high priority |
+| `PRIORITY_MEDIUM_THRESHOLD` | `50` | Minimum score for medium priority |
+| `MAX_UPLOAD_SIZE_MB` | `5` | Maximum spreadsheet size |
+| `MAX_LEADS_PER_JOB` | `500` | Maximum rows per job |
+| `MAX_WEB_RESEARCH_LEADS` | `20` | Client-run research cap per job |
+| `PER_LEAD_TIMEOUT_MS` | `25000` | Per-lead scoring timeout |
+| `GEMINI_MAX_RETRIES` | `2` | Bounded retries for transient Gemini failures |
 
-| Variable | Required? | Default | Purpose |
-| --- | --- | --- | --- |
-| `SCORING_PROVIDER` | No | auto (`gemini` if key set, else `mock`) | `"gemini"` or `"mock"` |
-| `GEMINI_API_KEY` | For real LLM | — | Google Gemini API key (server-only) |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model name |
-| `SESSION_SECRET` | Recommended | ephemeral random secret | HMAC-SHA256 secret for signing `ls_session` cookies |
-| `DATABASE_PATH` | No | `./data/lead-score.db` | Local SQLite database file path |
-| `PRIORITY_HIGH_THRESHOLD` | No | `75` | Minimum score for `high` priority |
-| `PRIORITY_MEDIUM_THRESHOLD` | No | `50` | Minimum score for `medium` priority |
-| `TAVILY_API_KEY` | Optional | — | Enables opt-in public company web research |
-| `MAX_UPLOAD_SIZE_MB` | No | `5` | Max upload size |
-| `MAX_LEADS_PER_JOB` | No | `500` | Max rows per job |
-| `MAX_WEB_RESEARCH_LEADS` | No | `20` | Cap on external search calls per job |
-| `PER_LEAD_TIMEOUT_MS` | No | `25000` | Per-lead timeout in ms |
-| `GEMINI_MAX_RETRIES` | No | `2` | Bounded retries for 429/5xx/timeout errors |
+The checked-in `.env.local.example` contains placeholders only. A key that is unset or still a placeholder uses mock scoring.
 
----
+## Deploy to Vercel
 
-## Trying the Fictional Demo Data
+1. Import the repository into Vercel and use the standard Next.js build (`npm run build`).
+2. In **Project Settings → Environment Variables**, set `GEMINI_API_KEY` and, if desired, `GEMINI_MODEL` and `SCORING_PROVIDER`. Add `TAVILY_API_KEY` only if optional web research is needed.
+3. Add any desired threshold/limit variables from the table above, then redeploy.
+4. Do not configure `DATABASE_PATH`, a SQLite volume, or a data-directory creation step. The app no longer creates or depends on a local database or local filesystem for user jobs.
+5. Use one stable production origin. IndexedDB is origin-scoped, so changing the deployed hostname does not move existing browser data; export a JSON backup before changing origins and import it at the new origin.
 
-1. Start the app with `npm run dev` and open `http://localhost:3000`.
-2. Click **"Load fictional demo dataset (10 rows)"** (or download [`public/demo-leads.csv`](public/demo-leads.csv) and upload it).
-3. Review auto-detected column mappings, edit criteria/weights if desired, and click **"Start scoring job"**.
-4. Inspect progress, filter by priority/review/duplicates, click any row to see the exact weighted math breakdown, and export to CSV.
+The scoring route declares a 90-second maximum duration (60 seconds for chat) to accommodate the existing per-lead timeout and bounded Gemini retries. Confirm the Vercel plan/function settings allow those durations. If your plan has a lower limit, lower `PER_LEAD_TIMEOUT_MS` and `GEMINI_MAX_RETRIES` to fit it before deploying.
 
----
+Gemini and Tavily requests execute in server route handlers. The browser only receives public configuration status and scoring responses; no API key is embedded in client code.
 
-## Data Storage, Privacy & Security
+## Existing SQLite data migration
 
-- **Where data is stored:** Uploaded files are parsed in memory and **not** written to disk. Jobs and lead results are stored locally in SQLite at `DATABASE_PATH` (default `./data/lead-score.db`, excluded from git via `.gitignore`). To delete data, click the trash icon on any job or remove `./data/lead-score.db`.
-- **External data sharing:** When `SCORING_PROVIDER=gemini`, submitted lead rows, mapped fields, and criteria are sent server-side to the Google Gemini API. In optional web research mode (disabled unless `TAVILY_API_KEY` is set and the user checks the disclosure box), only `company`, `industry`, and `website` domain are sent — never personal emails or notes.
-- **No secret exposure or PII logging:** API keys stay strictly on the server; the runner does not log full lead files or keys.
-- **Session isolation:** Each browser gets an HMAC-signed `HttpOnly` cookie (`ls_session`). Every job read, retry, export, delete, and chat request verifies `owner_id === session.userId`.
-- **CSV export safety:** Cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` are prefixed with `'` to mitigate spreadsheet formula injection.
+The migration utility reads the legacy `jobs` and `lead_results` tables and writes a versioned JSON file accepted by the Jobs view's **Import backup** button. It opens the SQLite file read-only, refuses to overwrite an existing output file, and does not delete or modify the SQLite database.
 
----
+Before deploying this version, make a separate backup of any legacy SQLite database. With Node.js 22+ and the database available locally, run:
 
-## Running Tests & Evaluation
-
-```bash
-npm run test        # Unit & integration tests (node:test via tsx)
-npm run eval        # Deterministic mock evaluation harness (5 fictional cases)
-npm run lint        # ESLint
-npm run typecheck   # TypeScript check (tsc --noEmit)
-npm run build       # Next.js production build
+```powershell
+node scripts/export-sqlite-to-json.mjs --input ".\data\lead-score.db" --output ".\lead-score-sqlite-backup.json"
 ```
 
-With a valid `GEMINI_API_KEY` configured, you can run a real small evaluation:
-```bash
-npx tsx eval/run-eval.ts --gemini
+If the old app used a custom `DATABASE_PATH`, pass that path as `--input`. After deploying, open Jobs and choose **Import backup** to select the generated JSON file. Keep the SQLite file and JSON backup until you confirm the imported results. This repository's `data` folder currently contains no SQLite database; this migration step is for database files retained from an earlier local deployment.
+
+For the prior app version, jobs could also be exported one at a time as CSV. That is useful for spreadsheet interchange, but the SQLite-to-JSON migration is preferred when preserving full criterion evaluations, job settings, and result metadata.
+
+## Tests and checks
+
+```powershell
+npm test
+npm run lint
+npm run typecheck
+npm run build
 ```
 
-### What Was Tested Real vs. Mocked
-- **Tested with deterministic mocks / unit tests:** CSV & `.xlsx` parsing, invalid files, column mapping, duplicate detection, weight normalization, `null`/missing criterion handling (`needs_review`), `leadId` mismatch rejection, SQLite persistence across reopen, session ownership isolation, retry reset, formula-safe CSV export, and removal of Razorpay and n8n files.
-- **NOT tested live in this environment:** Real Gemini API calls (`GEMINI_API_KEY` is not set to a real key in `.env.local`) and live Tavily web research (`TAVILY_API_KEY` is not set).
+`npm run test:gemini` and `npx tsx eval/run-eval.ts --gemini` make live Gemini requests and require a real server-side key; deterministic tests do not.
 
----
+## Limitations
 
-## Known Limitations
-
-- **In-process background runner:** `lib/asyncJobRunner.ts` uses `setImmediate` inside the Next.js server process. It is **not** a durable distributed worker. If the server restarts mid-job, already-scored rows remain saved in SQLite, and remaining `pending`/`processing` rows can be retried manually via **"Retry failed / review"**.
-- **Local SQLite:** Well suited for local dev and single-instance demos, not horizontal multi-instance hosting (use PostgreSQL + a real queue like BullMQ or Inngest for multi-instance deployments).
-- **Optional web research disabled by default:** Requires `TAVILY_API_KEY` and has not been tested live in this environment.
-- **Anonymous cookie sessions:** Clearing browser cookies creates a new session; full user accounts (email/OAuth) would be needed for cross-device history.
+- There is no server-side database, account system, session history, durable queue, background worker, or webhook/callback processing. Previous job ownership cookies, server polling, in-process jobs, and audit-event storage have been removed.
+- Scoring only runs while the browser page is open. IndexedDB persistence protects completed work, not a running server-side job.
+- Browser-local records are not user-account isolated, backed up automatically, or synchronized across browsers/devices. Use the JSON backup/restore or CSV export for portability.
+- A Vercel deployment cannot recover a legacy SQLite file that existed only on an ephemeral serverless filesystem; retrieve a copy from its original local environment or backup first.
+- Real Gemini and Tavily calls require their respective server-side keys and are subject to provider availability and limits.

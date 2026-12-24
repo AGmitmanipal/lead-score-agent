@@ -1,20 +1,13 @@
 import * as XLSX from "xlsx";
 import { getLimits } from "@/lib/config";
 import type { ColumnMapping } from "@/types/scoring";
+export { applyMappingAndDetectDuplicates } from "@/lib/leadMapping";
 
 export interface ParsedSpreadsheet {
   headers: string[];
   rows: Array<Record<string, string>>;
   suggestedMapping: ColumnMapping;
   fileType: "csv" | "xlsx";
-}
-
-export interface MappedLeadInput {
-  rowIndex: number; // 1-based row number from file (excluding header)
-  originalData: Record<string, string>;
-  mappedData: Partial<Record<keyof ColumnMapping, string>>;
-  isDuplicate: boolean;
-  duplicateOfRow: number | null;
 }
 
 const ALLOWED_EXTENSIONS = new Set(["csv", "xlsx"]);
@@ -179,54 +172,3 @@ export function parseLeadSpreadsheet(
  * Applies user-confirmed column mapping and detects duplicate leads by
  * normalized email (primary) or normalized name + company (secondary).
  */
-export function applyMappingAndDetectDuplicates(
-  rows: Array<Record<string, string>>,
-  mapping: ColumnMapping
-): MappedLeadInput[] {
-  const seenEmails = new Map<string, number>();
-  const seenNameCompany = new Map<string, number>();
-
-  return rows.map((originalData, idx) => {
-    const rowIndex = idx + 1;
-    const mappedData: Partial<Record<keyof ColumnMapping, string>> = {};
-
-    for (const key of Object.keys(mapping) as Array<keyof ColumnMapping>) {
-      const colName = mapping[key];
-      if (colName && Object.prototype.hasOwnProperty.call(originalData, colName)) {
-        mappedData[key] = cleanCell(originalData[colName]);
-      }
-    }
-
-    const emailKey = (mappedData.email || "").trim().toLowerCase();
-    const nameKey = (mappedData.name || "").trim().toLowerCase();
-    const companyKey = (mappedData.company || "").trim().toLowerCase();
-    const nameCompanyKey = nameKey && companyKey ? `${nameKey}::${companyKey}` : "";
-
-    let isDuplicate = false;
-    let duplicateOfRow: number | null = null;
-
-    if (emailKey) {
-      if (seenEmails.has(emailKey)) {
-        isDuplicate = true;
-        duplicateOfRow = seenEmails.get(emailKey)!;
-      } else {
-        seenEmails.set(emailKey, rowIndex);
-      }
-    } else if (nameCompanyKey) {
-      if (seenNameCompany.has(nameCompanyKey)) {
-        isDuplicate = true;
-        duplicateOfRow = seenNameCompany.get(nameCompanyKey)!;
-      } else {
-        seenNameCompany.set(nameCompanyKey, rowIndex);
-      }
-    }
-
-    return {
-      rowIndex,
-      originalData,
-      mappedData,
-      isDuplicate,
-      duplicateOfRow,
-    };
-  });
-}

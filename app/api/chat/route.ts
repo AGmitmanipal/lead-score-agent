@@ -1,78 +1,105 @@
+import "server-only";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getSessionUserId } from "@/lib/auth";
 import { isGeminiConfigured } from "@/lib/config";
-import { getJobById, getLeadResultsForJob } from "@/lib/db";
 import { answerJobQuestionWithGemini } from "@/lib/gemini";
+import { CriteriaListSchema } from "@/lib/scoring";
 
-const ChatSchema = z.object({
-  jobId: z.string().trim().min(1),
-  message: z.string().trim().min(1).max(1500),
+export const maxDuration = 60;
+
+const StatsSchema = z.object({
+  totalLeads: z.number().int().nonnegative(),
+  processedCount: z.number().int().nonnegative(),
+  scoredCount: z.number().int().nonnegative(),
+  needsReviewCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  duplicateCount: z.number().int().nonnegative(),
+  highCount: z.number().int().nonnegative(),
+  mediumCount: z.number().int().nonnegative(),
+  lowCount: z.number().int().nonnegative(),
+  avgScore: z.number().finite().nullable(),
 });
 
-/**
- * POST /api/chat
- * Optional helper to ask follow-up questions about a specific persisted job.
- * Strictly enforces session ownership so users cannot query other users' jobs.
- */
+const ChatSchema = z.object({
+  message: z.string().trim().min(1).max(1500),
+  job: z.object({
+    name: z.string().max(120),
+    fileName: z.string().max(255),
+    status: z.enum(["queued", "processing", "completed", "partially_completed", "failed"]),
+    provider: z.enum(["mock", "gemini"]),
+    businessContext: z.string().max(2000),
+    stats: StatsSchema,
+    criteria: CriteriaListSchema,
+  }),
+  leads: z.array(
+    z.object({
+      rowIndex: z.number().int().positive(),
+      mappedData: z.object({
+        name: z.string().optional(),
+        company: z.string().optional(),
+        title: z.string().optional(),
+      }),
+      status: z.string().max(32),
+      finalScore: z.number().finite().nullable(),
+      priority: z.string().max(32),
+      isDuplicate: z.boolean(),
+      explanation: z.string().max(800),
+      missingInformation: z.array(z.string().max(300)).max(15),
+      reviewReason: z.string().max(500).nullable(),
+    })
+  ).max(40),
+});
+
 export async function POST(request: Request) {
-  const session = await getSessionUserId({ createIfMissing: false });
-  if (!session.userId) {
-    return NextResponse.json({ error: "Not authorized" }, { status: 401 });
+  let raw: unknown;
+  try {
+    raw = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Request body must be valid JSON." }, { status: 400 });
   }
 
-  const raw = await request.json().catch(() => null);
   const parsed = ChatSchema.safeParse(raw);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: "Please provide a valid jobId and message." },
+      { error: "Please provide a valid job summary, leads, and message." },
       { status: 400 }
     );
   }
+  const { job, leads, message } = parsed.data;
 
-  const job = getJobById(parsed.data.jobId, session.userId);
-  if (!job) {
-    return NextResponse.json({ error: "Job not found" }, { status: 404 });
-  }
-
-  const leads = getLeadResultsForJob(job.id);
-
-  // Use Gemini when configured; otherwise provide a clear, truthful local summary
   if (isGeminiConfigured()) {
     try {
       const reply = await answerJobQuestionWithGemini({
-        question: parsed.data.message,
+        question: message,
         job,
         leads,
       });
       return NextResponse.json({ reply, provider: "gemini" });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Gemini error";
+    } catch (error: unknown) {
+      const detail = error instanceof Error ? error.message : "Gemini error";
       return NextResponse.json(
-        { error: `Failed to reach Gemini API: ${msg}` },
+        { error: `Failed to reach Gemini API: ${detail}` },
         { status: 502 }
       );
     }
   }
 
   const topLeads = leads
-    .filter((l) => typeof l.finalScore === "number")
+    .filter((lead) => typeof lead.finalScore === "number")
     .sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0))
     .slice(0, 3)
     .map(
-      (l) =>
-        `• Row ${l.rowIndex}: ${l.mappedData.name || "Unnamed"} (${l.mappedData.company || "No company"}) — ${l.finalScore}/100 [${l.priority}]`
+      (lead) =>
+        `- Row ${lead.rowIndex}: ${lead.mappedData.name || "Unnamed"} (${lead.mappedData.company || "No company"}) — ${lead.finalScore}/100 [${lead.priority}]`
     )
     .join("\n");
-
   const reply = [
     "[Local Summary — GEMINI_API_KEY is not configured, so no LLM was called.]",
     `Job "${job.name}" (${job.status}) has ${job.stats.totalLeads} lead(s): ${job.stats.highCount} high, ${job.stats.mediumCount} medium, ${job.stats.lowCount} low, ${job.stats.needsReviewCount} needs review, ${job.stats.failedCount} failed, ${job.stats.duplicateCount} duplicate(s).`,
     topLeads ? `\nTop scored rows:\n${topLeads}` : "",
-    "\nAdd GEMINI_API_KEY to .env.local to enable conversational Q&A over this job.",
+    "\nAdd GEMINI_API_KEY in the server environment to enable conversational Q&A over this job.",
   ]
     .filter(Boolean)
     .join("\n");
-
   return NextResponse.json({ reply, provider: "mock" });
 }

@@ -99,7 +99,6 @@ export interface JobSummaryStats {
 
 export interface JobRecord {
   id: string;
-  ownerId: string;
   name: string;
   fileName: string;
   status: JobStatus;

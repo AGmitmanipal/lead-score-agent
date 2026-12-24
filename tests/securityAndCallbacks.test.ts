@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { escapeCsvCell, validateSafeExternalUrl } from "../lib/security";
-import { buildExportCsv } from "../app/api/jobs/[id]/export/route";
+import { buildExportCsv } from "../lib/exportCsv";
 import type { JobRecord, LeadResultRecord } from "../types/scoring";
 
 test("validateSafeExternalUrl blocks SSRF targets and allows public https URLs", () => {
@@ -27,7 +27,6 @@ test("escapeCsvCell neutralizes formula injection", () => {
 test("buildExportCsv preserves original uploaded columns and handles null criterion scores", () => {
   const job: JobRecord = {
     id: "job_1",
-    ownerId: "usr_1",
     name: "Demo",
     fileName: "demo.csv",
     status: "completed",

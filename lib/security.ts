@@ -1,4 +1,5 @@
 import net from "node:net";
+export { escapeCsvCell } from "@/lib/csv";
 
 /**
  * Checks whether an IPv4/IPv6 address belongs to a private, loopback, or link-local range.
@@ -76,16 +77,4 @@ export function validateSafeExternalUrl(rawUrl: string): {
   }
 
   return { safe: true, url: parsed };
-}
-
-/**
- * Neutralizes CSV formula injection (Excel/Sheets evaluating =, +, -, @, \t, \r)
- * and properly quotes CSV fields per RFC 4180.
- */
-export function escapeCsvCell(value: unknown): string {
-  const str = value === null || value === undefined ? "" : String(value);
-  const needsFormulaGuard = /^[=+\-@\t\r]/.test(str);
-  const safeStr = needsFormulaGuard ? `'${str}` : str;
-  const escaped = safeStr.replace(/"/g, '""');
-  return `"${escaped}"`;
 }

@@ -3,10 +3,11 @@ import { getGeminiModel, getLimits, isGeminiConfigured } from "@/lib/config";
 import type { RawModelScoringOutput } from "@/lib/scoring";
 import type {
   ColumnMapping,
-  JobRecord,
-  LeadResultRecord,
   ResearchFinding,
   ScoringCriterion,
+  JobStatus,
+  JobSummaryStats,
+  ScoringProvider,
 } from "@/types/scoring";
 
 function getGeminiClient(): GoogleGenAI {
@@ -188,12 +189,30 @@ Return PURE JSON matching this exact structure (no markdown fences):
 }
 
 /**
- * Optional conversational helper scoped strictly to a single persisted job.
+ * Optional one-off helper using a bounded job summary supplied by the browser.
  */
 export async function answerJobQuestionWithGemini(params: {
   question: string;
-  job: JobRecord;
-  leads: LeadResultRecord[];
+  job: {
+    name: string;
+    fileName: string;
+    status: JobStatus;
+    provider: ScoringProvider;
+    businessContext: string;
+    stats: JobSummaryStats;
+    criteria: ScoringCriterion[];
+  };
+  leads: Array<{
+    rowIndex: number;
+    mappedData: Partial<Record<keyof ColumnMapping, string>>;
+    status: string;
+    finalScore: number | null;
+    priority: string;
+    isDuplicate: boolean;
+    explanation: string;
+    missingInformation: string[];
+    reviewReason: string | null;
+  }>;
 }): Promise<string> {
   const { question, job, leads } = params;
   const ai = getGeminiClient();

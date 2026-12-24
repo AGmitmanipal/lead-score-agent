@@ -26,6 +26,7 @@ export async function POST(request: Request) {
           headers: DEMO_HEADERS,
           rowCount: DEMO_LEADS_ROWS.length,
           previewRows: DEMO_LEADS_ROWS.slice(0, 5),
+          rows: DEMO_LEADS_ROWS,
           suggestedMapping: DEMO_COLUMN_MAPPING,
           isDemo: true,
         });
@@ -55,6 +56,7 @@ export async function POST(request: Request) {
       headers: parsed.headers,
       rowCount: parsed.rows.length,
       previewRows: parsed.rows.slice(0, 5),
+      rows: parsed.rows,
       suggestedMapping: parsed.suggestedMapping,
       isDemo: false,
     });

@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { getPriorityThresholds } from "@/lib/config";
+import { normalizeCriteriaWeights } from "@/lib/criterionWeights";
+export { normalizeCriteriaWeights } from "@/lib/criterionWeights";
+export { ColumnMappingSchema, CriteriaListSchema, ScoringCriterionSchema } from "@/lib/validation";
 import type {
   ColumnMapping,
   CriterionEvaluation,
@@ -8,35 +11,6 @@ import type {
   ResearchFinding,
   ScoringCriterion,
 } from "@/types/scoring";
-
-export const ScoringCriterionSchema = z.object({
-  id: z
-    .string()
-    .trim()
-    .min(1)
-    .max(64)
-    .regex(/^[a-zA-Z0-9_-]+$/, "Criterion id must be alphanumeric/underscore/hyphen"),
-  name: z.string().trim().min(1).max(80),
-  description: z.string().trim().min(1).max(400),
-  weight: z.number().finite().positive().max(1000),
-  required: z.boolean().optional().default(true),
-});
-
-export const CriteriaListSchema = z
-  .array(ScoringCriterionSchema)
-  .min(1, "At least one scoring criterion is required")
-  .max(12, "Maximum of 12 scoring criteria allowed");
-
-export const ColumnMappingSchema = z.object({
-  name: z.string().optional(),
-  email: z.string().optional(),
-  company: z.string().optional(),
-  title: z.string().optional(),
-  industry: z.string().optional(),
-  companySize: z.string().optional(),
-  website: z.string().optional(),
-  notes: z.string().optional(),
-});
 
 /**
  * Each criterion score returned by Gemini (or the local mock scorer).
@@ -74,39 +48,6 @@ export interface ComputedLeadScore {
   modelInferences: string[];
   missingInformation: string[];
   reviewReason: string | null;
-}
-
-/**
- * Normalizes criterion weights so they sum cleanly to 100.
- * Rounding residual is applied to the largest weight so totals equal exactly 100.00.
- */
-export function normalizeCriteriaWeights(
-  criteria: ScoringCriterion[]
-): ScoringCriterion[] {
-  const total = criteria.reduce((sum, c) => sum + Math.max(0, c.weight), 0);
-  if (total <= 0) {
-    throw new Error("Scoring criterion weights must sum to a positive number.");
-  }
-
-  const normalized = criteria.map((c) => ({
-    ...c,
-    weight: Math.round(((c.weight / total) * 100) * 100) / 100,
-  }));
-
-  const normalizedSum =
-    Math.round(normalized.reduce((sum, c) => sum + c.weight, 0) * 100) / 100;
-  const diff = Math.round((100 - normalizedSum) * 100) / 100;
-
-  if (diff !== 0 && normalized.length > 0) {
-    let maxIdx = 0;
-    for (let i = 1; i < normalized.length; i++) {
-      if (normalized[i].weight > normalized[maxIdx].weight) maxIdx = i;
-    }
-    normalized[maxIdx].weight =
-      Math.round((normalized[maxIdx].weight + diff) * 100) / 100;
-  }
-
-  return normalized;
 }
 
 /**

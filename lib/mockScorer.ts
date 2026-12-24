@@ -2,11 +2,11 @@ import { buildUserFactsFromMapped, type RawModelScoringOutput } from "@/lib/scor
 import type { ColumnMapping, ResearchFinding, ScoringCriterion } from "@/types/scoring";
 
 /**
- * Transparent, deterministic LOCAL MOCK scorer.
+ * Transparent, deterministic server-side mock scorer.
  *
  * IMPORTANT:
  * This is NOT an AI/LLM call. It uses simple keyword and completeness rules so
- * the full app, async job runner, database, validation, UI, and tests can run
+ * the full app, browser persistence, validation, UI, and tests can run
  * locally without a GEMINI_API_KEY. Outputs are always labeled provider="mock".
  *
  * Missing evidence returns `rawScore: null` (never silently converted to 0).
@@ -217,10 +217,10 @@ export function runMockLeadEvaluation(params: {
     leadId,
     criterionScores,
     explanation:
-      "[Local Mock Scorer — NOT an LLM call] Evaluated using deterministic keyword and completeness rules against the uploaded fields. Configure GEMINI_API_KEY for real Gemini evaluation.",
+      "[Deterministic Mock Scorer — NOT an LLM call] Evaluated using keyword and completeness rules against the uploaded fields. Configure GEMINI_API_KEY for real Gemini evaluation.",
     userProvidedFacts: buildUserFactsFromMapped(mappedData),
     modelInferences: [
-      "Local mock mode applied rule-based heuristics (seniority keywords, industry keywords, intent keywords, and field completeness).",
+      "Rule-based mock mode applied seniority, industry, intent, and field-completeness heuristics.",
     ],
     missingInformation,
   };
