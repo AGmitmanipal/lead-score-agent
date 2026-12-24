@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-
 import "./globals.css";
 
 const geistSans = Geist({
@@ -14,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "AI Chat Agent — Intelligent Conversations Powered by AI",
+  title: "Lead Scoring Agent — Explainable AI Lead Prioritization",
   description:
-    "Get instant access to an advanced AI chat agent. Powered by cutting-edge AI technology for intelligent, context-aware conversations.",
+    "Upload a CSV or Excel lead list, define scoring criteria and weights, and get explainable, evidence-backed lead scores powered by Google Gemini.",
 };
 
 export default function RootLayout({
@@ -32,8 +31,6 @@ export default function RootLayout({
     >
       <body className="min-h-full flex flex-col" suppressHydrationWarning>
         {children}
-
-
       </body>
     </html>
   );

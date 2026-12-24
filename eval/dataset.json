@@ -1,0 +1,80 @@
+{
+  "description": "Fictional evaluation dataset for testing structured output validation, deterministic weighted math, evidence attribution, and missing-info detection. Labels are author-assigned rubric expectations, NOT real-world sales conversion outcomes.",
+  "cases": [
+    {
+      "id": "eval_strong_fit",
+      "expectedPriority": "high",
+      "expectNeedsReview": false,
+      "expectMissingInfo": false,
+      "mappedData": {
+        "name": "Maya Lin",
+        "email": "maya.lin@cloudharbor.example",
+        "company": "CloudHarbor Systems",
+        "title": "VP of Revenue Operations",
+        "industry": "B2B SaaS",
+        "companySize": "180 employees",
+        "notes": "Requested pricing for 25 seats; wants to replace manual spreadsheet lead triage before Q3."
+      }
+    },
+    {
+      "id": "eval_strong_fintech",
+      "expectedPriority": "high",
+      "expectNeedsReview": false,
+      "expectMissingInfo": false,
+      "mappedData": {
+        "name": "Devon Brooks",
+        "email": "dbrooks@ledgerpeak.example",
+        "company": "LedgerPeak Financial",
+        "title": "Director of Sales Ops",
+        "industry": "FinTech",
+        "companySize": "320 employees",
+        "notes": "Budget allocated for Q2 pilot. Currently evaluating two vendors."
+      }
+    },
+    {
+      "id": "eval_mid_fit",
+      "expectedPriority": "medium",
+      "expectNeedsReview": false,
+      "expectMissingInfo": true,
+      "mappedData": {
+        "name": "Aisha Rahman",
+        "email": "aisha.r@veritypay.example",
+        "company": "VerityPay",
+        "title": "Senior Marketing Manager",
+        "industry": "FinTech",
+        "companySize": "210 employees",
+        "notes": "Downloaded guide on lead scoring criteria. Exploring options for next quarter."
+      }
+    },
+    {
+      "id": "eval_low_fit_bakery",
+      "expectedPriority": "low",
+      "expectNeedsReview": false,
+      "expectMissingInfo": false,
+      "mappedData": {
+        "name": "Hannah Abbott",
+        "email": "habbott@sunrisecafe.example",
+        "company": "Sunrise Corner Bakery",
+        "title": "Shift Supervisor",
+        "industry": "Food & Beverage",
+        "companySize": "9 employees",
+        "notes": "Just browsing the website out of curiosity."
+      }
+    },
+    {
+      "id": "eval_sparse_review",
+      "expectedPriority": "needs_review",
+      "expectNeedsReview": true,
+      "expectMissingInfo": true,
+      "mappedData": {
+        "name": "Unknown Contact",
+        "email": "",
+        "company": "",
+        "title": "",
+        "industry": "",
+        "companySize": "",
+        "notes": "Left partial form submission."
+      }
+    }
+  ]
+}

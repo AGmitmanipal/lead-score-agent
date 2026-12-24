@@ -1,10 +1,6 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import ChatUI from "@/components/ChatUI";
-
-/**
- * Protected chat page — simplified to grant direct access.
- */
 export default function ChatPage() {
-  return <ChatUI />;
+  // The optional job-scoped chat assistant now lives inside the main workspace.
+  redirect("/");
 }

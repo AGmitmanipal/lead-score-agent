@@ -1,121 +1,78 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { getSessionUserId } from "@/lib/auth";
+import { isGeminiConfigured } from "@/lib/config";
+import { getJobById, getLeadResultsForJob } from "@/lib/db";
+import { answerJobQuestionWithGemini } from "@/lib/gemini";
+
+const ChatSchema = z.object({
+  jobId: z.string().trim().min(1),
+  message: z.string().trim().min(1).max(1500),
+});
+
 /**
  * POST /api/chat
- *
- * Authenticated chat endpoint. Validates the Bearer token, then forwards
- * the user's message to the n8n webhook. Returns the AI reply.
- *
- * Expected headers: Authorization: Bearer <token>
- * Expected body: { message: string }
- * Returns: { reply: string }
- *
- * The n8n webhook receives { message, userId } where userId is the token
- * (acting as a session identifier). n8n processes this through an AI Agent
- * node and returns { reply: string }.
+ * Optional helper to ask follow-up questions about a specific persisted job.
+ * Strictly enforces session ownership so users cannot query other users' jobs.
  */
-
-import { NextResponse } from "next/server";
-
-interface ChatRequestBody {
-  message?: string;
-  fileName?: string;
-  fileBase64?: string;
-}
-
-interface N8nResponse {
-  reply: string;
-}
-
 export async function POST(request: Request) {
-  // Token validation removed to grant direct access to the agent.
+  const session = await getSessionUserId({ createIfMissing: false });
+  if (!session.userId) {
+    return NextResponse.json({ error: "Not authorized" }, { status: 401 });
+  }
 
-  // Parse the message from the request body
-  let body: ChatRequestBody;
-  try {
-    body = (await request.json()) as ChatRequestBody;
-  } catch {
+  const raw = await request.json().catch(() => null);
+  const parsed = ChatSchema.safeParse(raw);
+  if (!parsed.success) {
     return NextResponse.json(
-      { error: "Invalid request body" },
+      { error: "Please provide a valid jobId and message." },
       { status: 400 }
     );
   }
 
-  const hasMessage = body.message && typeof body.message === "string" && body.message.trim().length > 0;
-  const hasFile = !!body.fileBase64;
-
-  if (!hasMessage && !hasFile) {
-    return NextResponse.json(
-      { error: "Message or file is required" },
-      { status: 400 }
-    );
+  const job = getJobById(parsed.data.jobId, session.userId);
+  if (!job) {
+    return NextResponse.json({ error: "Job not found" }, { status: 404 });
   }
 
-  const webhookUrl = process.env.N8N_WEBHOOK_URL;
-  if (!webhookUrl) {
-    console.error("N8N_WEBHOOK_URL is not configured");
-    return NextResponse.json(
-      { error: "Chat service is not configured" },
-      { status: 500 }
-    );
-  }
+  const leads = getLeadResultsForJob(job.id);
 
-  try {
-    // Forward the message to n8n, using the token as a userId/session identifier
-    const n8nResponse = await fetch(webhookUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: body.message ? body.message.trim() : "I have attached a file for you to process.",
-        fileName: body.fileName,
-        fileBase64: body.fileBase64,
-        userId: "demo-user",
-      }),
-    });
-
-    if (!n8nResponse.ok) {
-      let errorText = "";
-      try {
-        errorText = await n8nResponse.text();
-      } catch (e) {
-        errorText = "Could not parse n8n error response";
-      }
-      console.error("n8n webhook returned non-OK status:", n8nResponse.status, errorText);
+  // Use Gemini when configured; otherwise provide a clear, truthful local summary
+  if (isGeminiConfigured()) {
+    try {
+      const reply = await answerJobQuestionWithGemini({
+        question: parsed.data.message,
+        job,
+        leads,
+      });
+      return NextResponse.json({ reply, provider: "gemini" });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Gemini error";
       return NextResponse.json(
-        { error: `n8n webhook failed (Status: ${n8nResponse.status}). Details: ${errorText.slice(0, 200)}` },
+        { error: `Failed to reach Gemini API: ${msg}` },
         { status: 502 }
       );
     }
-
-    let responseText = "";
-    try {
-      responseText = await n8nResponse.text();
-    } catch {}
-
-    if (!responseText || responseText.trim() === "") {
-      // If ok but empty text, n8n accepted it as a background job! 
-      return NextResponse.json({ async: true });
-    }
-
-    let data: N8nResponse;
-    try {
-      data = JSON.parse(responseText);
-    } catch (e) {
-      if (responseText.includes("Workflow was started")) {
-        // Known n8n successful async job response
-        return NextResponse.json({ async: true });
-      }
-
-      return NextResponse.json(
-        { error: `n8n did not return valid JSON. It returned: ${responseText.slice(0, 100)}` },
-        { status: 502 }
-      );
-    }
-
-    return NextResponse.json({ reply: data.reply || "No response from AI agent." });
-  } catch (error: any) {
-    console.error("Error calling n8n webhook:", error);
-    return NextResponse.json(
-      { error: `Failed to reach n8n AI service: ${error?.message || "Unknown error"}` },
-      { status: 502 }
-    );
   }
+
+  const topLeads = leads
+    .filter((l) => typeof l.finalScore === "number")
+    .sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0))
+    .slice(0, 3)
+    .map(
+      (l) =>
+        `• Row ${l.rowIndex}: ${l.mappedData.name || "Unnamed"} (${l.mappedData.company || "No company"}) — ${l.finalScore}/100 [${l.priority}]`
+    )
+    .join("\n");
+
+  const reply = [
+    "[Local Summary — GEMINI_API_KEY is not configured, so no LLM was called.]",
+    `Job "${job.name}" (${job.status}) has ${job.stats.totalLeads} lead(s): ${job.stats.highCount} high, ${job.stats.mediumCount} medium, ${job.stats.lowCount} low, ${job.stats.needsReviewCount} needs review, ${job.stats.failedCount} failed, ${job.stats.duplicateCount} duplicate(s).`,
+    topLeads ? `\nTop scored rows:\n${topLeads}` : "",
+    "\nAdd GEMINI_API_KEY to .env.local to enable conversational Q&A over this job.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return NextResponse.json({ reply, provider: "mock" });
 }
