@@ -13,9 +13,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Lead Scoring Agent — Explainable AI Lead Prioritization",
+  title: "LeadIQ — Lead Scoring Workspace",
   description:
-    "Upload a CSV or Excel lead list, define scoring criteria and weights, and get explainable, evidence-backed lead scores powered by Google Gemini.",
+    "Upload a CSV or Excel lead list, set your scoring criteria and weights, and review clear, evidence-backed lead scores.",
 };
 
 export default function RootLayout({
