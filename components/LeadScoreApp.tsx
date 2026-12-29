@@ -50,7 +50,12 @@ import {
   type FieldMappingSuggestion,
 } from "@/lib/columnMappingTypes";
 import { buildExportCsv } from "@/lib/exportCsv";
-import { getJobStatusForLeads, summarizeLeads, withUpdatedJob } from "@/lib/jobState";
+import { summarizeLeads, withUpdatedJob } from "@/lib/jobState";
+import {
+  DEFAULT_SCORING_CONCURRENCY,
+  runConcurrentLeadJob,
+  type ScoreLeadResultPayload,
+} from "@/lib/concurrentJobRunner";
 import { applyMappingAndDetectDuplicates } from "@/lib/leadMapping";
 import { ColumnMappingSchema, CriteriaListSchema } from "@/lib/validation";
 import type {
@@ -77,6 +82,7 @@ interface SystemStatus {
     maxUploadSizeMb: number;
     maxLeadsPerJob: number;
     maxWebResearchLeads: number;
+    scoringConcurrency?: number;
   };
 }
 
@@ -414,38 +420,20 @@ export default function LeadScoreApp() {
     try {
       const storedJob = await getLocalJob(jobId);
       if (!storedJob) throw new Error("This job is not present in this browser.");
-      let storedLeads = await getLocalLeads(jobId);
-      const selected = storedLeads.filter((lead) =>
-        leadIds
-          ? leadIds.includes(lead.leadId) && lead.status === "pending"
-          : lead.status === "pending"
-      );
-      if (selected.length === 0) {
-        setJobError("There are no unfinished leads to score.");
-        return;
-      }
+      const storedLeads = await getLocalLeads(jobId);
 
-      let job = withUpdatedJob(storedJob, storedLeads, "processing", null);
-      await saveLocalJob(job);
-      publishJob(job, storedLeads);
+      const concurrency =
+        systemStatus?.limits.scoringConcurrency ?? DEFAULT_SCORING_CONCURRENCY;
 
-      for (const lead of selected) {
-        const processingLead: LeadResultRecord = {
-          ...lead,
-          status: "processing",
-          attempts: lead.attempts + 1,
-          errorMessage: null,
-          updatedAt: new Date().toISOString(),
-        };
-        storedLeads = storedLeads.map((item) =>
-          item.leadId === lead.leadId ? processingLead : item
-        );
-        job = withUpdatedJob(job, storedLeads, "processing", null);
-        await saveLocalJobProgress(job, processingLead);
-        publishJob(job, storedLeads);
-
-        let updatedLead: LeadResultRecord;
-        try {
+      const { processedInRun } = await runConcurrentLeadJob({
+        initialJob: storedJob,
+        initialLeads: storedLeads,
+        leadIds,
+        concurrency,
+        saveJob: saveLocalJob,
+        saveProgress: saveLocalJobProgress,
+        onUpdate: publishJob,
+        scoreOneLead: async (lead, job) => {
           const response = await fetch("/api/score", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -465,70 +453,21 @@ export default function LeadScoreApp() {
             }),
           });
           const data = (await response.json()) as {
-            result?: Pick<
-              LeadResultRecord,
-              | "status"
-              | "finalScore"
-              | "priority"
-              | "explanation"
-              | "criterionEvaluations"
-              | "userProvidedFacts"
-              | "researchFindings"
-              | "modelInferences"
-              | "missingInformation"
-              | "reviewReason"
-              | "providerUsed"
-            >;
+            result?: ScoreLeadResultPayload;
             error?: string;
           };
           if (!response.ok || !data.result) {
             throw new Error(data.error || "The scoring server rejected this lead.");
           }
-          updatedLead = {
-            ...processingLead,
-            ...data.result,
-            updatedAt: new Date().toISOString(),
-          };
-          job = { ...job, provider: updatedLead.providerUsed };
-        } catch (error: unknown) {
-          updatedLead = {
-            ...processingLead,
-            status: "failed",
-            finalScore: null,
-            priority: "needs_review",
-            explanation: "Lead scoring failed due to a processing error.",
-            criterionEvaluations: [],
-            userProvidedFacts: [],
-            researchFindings: [],
-            modelInferences: [],
-            missingInformation: [],
-            reviewReason: "Processing failed — retry this row.",
-            errorMessage:
-              error instanceof Error ? error.message : "Lead scoring failed.",
-            updatedAt: new Date().toISOString(),
-          };
-        }
+          return data.result;
+        },
+      });
 
-        storedLeads = storedLeads.map((item) =>
-          item.leadId === updatedLead.leadId ? updatedLead : item
-        );
-        job = withUpdatedJob(job, storedLeads, "processing", null);
-        await saveLocalJobProgress(job, updatedLead);
-        publishJob(job, storedLeads);
+      if (processedInRun === 0) {
+        setJobError("There are no unfinished leads to score.");
+        return;
       }
 
-      const finalStatus = getJobStatusForLeads(storedLeads);
-      const hasPending = storedLeads.some(
-        (lead) => lead.status === "pending" || lead.status === "processing"
-      );
-      const finalError = hasPending
-        ? "Some leads are unfinished. Resume scoring to continue."
-        : storedLeads.some((lead) => lead.status === "failed")
-          ? "One or more leads failed. Their completed results are saved; retry failed leads."
-          : null;
-      job = withUpdatedJob(job, storedLeads, finalStatus, finalError);
-      await saveLocalJob(job);
-      publishJob(job, storedLeads);
       setStorageError(null);
     } catch (error: unknown) {
       const message =
@@ -539,7 +478,11 @@ export default function LeadScoreApp() {
       runningJobsRef.current.delete(jobId);
       setRetrying(runningJobsRef.current.size > 0);
     }
-  }, [publishJob, systemStatus?.limits.maxWebResearchLeads]);
+  }, [
+    publishJob,
+    systemStatus?.limits.maxWebResearchLeads,
+    systemStatus?.limits.scoringConcurrency,
+  ]);
 
   const handleCreateJob = async () => {
     if (!preview) return;
@@ -862,6 +805,11 @@ export default function LeadScoreApp() {
         return a.rowIndex - b.rowIndex;
       });
   }, [leads, search, priorityFilter, sortBy]);
+
+  const processingInFlightCount = useMemo(
+    () => leads.filter((lead) => lead.status === "processing").length,
+    [leads]
+  );
 
   const progressPct = activeJob
     ? activeJob.stats.totalLeads > 0
@@ -1810,6 +1758,14 @@ export default function LeadScoreApp() {
                         <span>
                           {activeJob.stats.processedCount} of{" "}
                           {activeJob.stats.totalLeads} leads processed
+                          {processingInFlightCount > 0 && (
+                            <span className="text-indigo-300 ml-1.5">
+                              ({processingInFlightCount} scoring now · max{" "}
+                              {systemStatus?.limits.scoringConcurrency ??
+                                DEFAULT_SCORING_CONCURRENCY}{" "}
+                              concurrent)
+                            </span>
+                          )}
                         </span>
                         <span className="font-mono text-slate-300">
                           {progressPct}%

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   getConfiguredProvider,
+  getLimits,
   isGeminiConfigured,
   isWebResearchConfigured,
 } from "../lib/config";
@@ -24,5 +25,25 @@ test("server-side key placeholders do not enable external providers", () => {
     else process.env.TAVILY_API_KEY = previousTavilyKey;
     if (previousProvider === undefined) delete process.env.SCORING_PROVIDER;
     else process.env.SCORING_PROVIDER = previousProvider;
+  }
+});
+
+test("SCORING_CONCURRENCY defaults to 2 and clamps between 1 and 5", () => {
+  const previous = process.env.SCORING_CONCURRENCY;
+  try {
+    delete process.env.SCORING_CONCURRENCY;
+    assert.equal(getLimits().scoringConcurrency, 2);
+
+    process.env.SCORING_CONCURRENCY = "0";
+    assert.equal(getLimits().scoringConcurrency, 1);
+
+    process.env.SCORING_CONCURRENCY = "25";
+    assert.equal(getLimits().scoringConcurrency, 5);
+
+    process.env.SCORING_CONCURRENCY = "invalid";
+    assert.equal(getLimits().scoringConcurrency, 2);
+  } finally {
+    if (previous === undefined) delete process.env.SCORING_CONCURRENCY;
+    else process.env.SCORING_CONCURRENCY = previous;
   }
 });

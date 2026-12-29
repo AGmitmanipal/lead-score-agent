@@ -56,6 +56,11 @@ export function getPriorityThresholds() {
 }
 
 export function getLimits() {
+  const concurrencyRaw = Number(process.env.SCORING_CONCURRENCY ?? 2);
+  const scoringConcurrency = Number.isFinite(concurrencyRaw)
+    ? Math.min(5, Math.max(1, Math.floor(concurrencyRaw)))
+    : 2;
+
   return {
     maxUploadSizeBytes:
       Math.max(1, Number(process.env.MAX_UPLOAD_SIZE_MB || 5)) * 1024 * 1024,
@@ -73,6 +78,7 @@ export function getLimits() {
       4,
       Math.max(0, Number(process.env.GEMINI_MAX_RETRIES ?? 2))
     ),
+    scoringConcurrency,
   };
 }
 
@@ -94,6 +100,7 @@ export function getPublicSystemStatus() {
       maxUploadSizeMb: limits.maxUploadSizeMb,
       maxLeadsPerJob: limits.maxLeadsPerJob,
       maxWebResearchLeads: limits.maxWebResearchLeads,
+      scoringConcurrency: limits.scoringConcurrency,
     },
   };
 }
