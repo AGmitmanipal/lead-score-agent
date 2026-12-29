@@ -1,4 +1,9 @@
 import { getJobStatusForLeads, withUpdatedJob } from "@/lib/jobState";
+import {
+  DEFAULT_SCORING_RPM_LIMIT,
+  createSlidingWindowRateLimiter,
+  type RateLimiter,
+} from "@/lib/rateLimiter";
 import type { JobRecord, LeadResultRecord } from "@/types/scoring";
 
 export const DEFAULT_SCORING_CONCURRENCY = 2;
@@ -34,6 +39,8 @@ export interface RunConcurrentJobParams {
   initialLeads: LeadResultRecord[];
   leadIds?: string[];
   concurrency?: number;
+  maxRequestsPerMinute?: number;
+  rateLimiter?: RateLimiter;
   scoreOneLead: (
     lead: LeadResultRecord,
     job: JobRecord
@@ -68,6 +75,12 @@ export async function runConcurrentLeadJob(
   } = params;
 
   const limit = clampScoringConcurrency(params.concurrency);
+  const limiter =
+    params.rateLimiter ??
+    createSlidingWindowRateLimiter({
+      maxRequestsPerMinute:
+        params.maxRequestsPerMinute ?? DEFAULT_SCORING_RPM_LIMIT,
+    });
   const selected = initialLeads.filter((lead) =>
     leadIds
       ? leadIds.includes(lead.leadId) && lead.status === "pending"
@@ -101,6 +114,8 @@ export async function runConcurrentLeadJob(
       if (idx >= selected.length) return;
 
       const targetLead = selected[idx];
+      await limiter.acquire();
+
       const processingLead: LeadResultRecord = {
         ...targetLead,
         status: "processing",

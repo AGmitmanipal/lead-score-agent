@@ -47,3 +47,23 @@ test("SCORING_CONCURRENCY defaults to 2 and clamps between 1 and 5", () => {
     else process.env.SCORING_CONCURRENCY = previous;
   }
 });
+
+test("SCORING_RPM_LIMIT defaults to 15 and clamps between 1 and 120", () => {
+  const previous = process.env.SCORING_RPM_LIMIT;
+  try {
+    delete process.env.SCORING_RPM_LIMIT;
+    assert.equal(getLimits().scoringRpmLimit, 15);
+
+    process.env.SCORING_RPM_LIMIT = "0";
+    assert.equal(getLimits().scoringRpmLimit, 1);
+
+    process.env.SCORING_RPM_LIMIT = "500";
+    assert.equal(getLimits().scoringRpmLimit, 120);
+
+    process.env.SCORING_RPM_LIMIT = "invalid";
+    assert.equal(getLimits().scoringRpmLimit, 15);
+  } finally {
+    if (previous === undefined) delete process.env.SCORING_RPM_LIMIT;
+    else process.env.SCORING_RPM_LIMIT = previous;
+  }
+});

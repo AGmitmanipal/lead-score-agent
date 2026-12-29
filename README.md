@@ -42,9 +42,9 @@ After `POST /api/parse` parses a `.csv` or `.xlsx` file with SheetJS (`xlsx`), t
 
 Jobs, uploaded lead rows, criteria/settings, progress, and results are stored in IndexedDB for the current browser profile and application origin. They are not automatically synced to another device or browser. Clearing browser site data can delete them. There are no user accounts: people sharing the same browser profile and app origin share that local database.
 
-The browser runs a bounded worker pool (`lib/concurrentJobRunner.ts`) that sends up to `SCORING_CONCURRENCY` leads at a time (default **`2`**, clamped `1–5`) to `/api/score`. Each lead is still an independent request, and each finished or failed result is saved to IndexedDB through a serialized write chain before the worker picks up the next pending lead. Completed results remain available if another lead fails or if the page closes; interrupted `processing` leads are reset to `pending` on reload so you can resume without rescoring already-completed leads. **Jobs do not continue running after the browser closes.**
+The browser runs a bounded worker pool (`lib/concurrentJobRunner.ts`) that sends up to `SCORING_CONCURRENCY` leads at a time (default **`2`**, clamped `1–5`) and paces starts using a sliding-window rate limiter (`lib/rateLimiter.ts`, `SCORING_RPM_LIMIT`, default **`15` requests/minute**, clamped `1–120`). Each lead is still an independent request, and each finished or failed result is saved to IndexedDB through a serialized write chain before the worker picks up the next pending lead. Completed results remain available if another lead fails or if the page closes; interrupted `processing` leads are reset to `pending` on reload so you can resume without rescoring already-completed leads. **Jobs do not continue running after the browser closes.**
 
-**Concurrency limit vs. rate limiting:** `SCORING_CONCURRENCY` limits simultaneous in-flight requests **per job in the active browser tab**—it is **not** a requests-per-minute (RPM) rate limiter. Running multiple jobs at once or opening multiple tabs can multiply total concurrent requests, and fast requests can still hit Gemini RPM or quota limits (handled with existing bounded retries/backoff in `lib/gemini.ts`, or marked `failed` for manual retry).
+**Scope of concurrency and rate limiting:** Both `SCORING_CONCURRENCY` and `SCORING_RPM_LIMIT` apply **per job in the active browser tab** (and are not shared across multiple open tabs, multiple simultaneous jobs, or server instances). Server-side bounded retries/backoff in `lib/gemini.ts` remain active if Gemini still returns `429` or transient errors.
 
 The Jobs view includes:
 
@@ -84,6 +84,7 @@ Use placeholders in local configuration examples. Keep secrets in server-only en
 | `PER_LEAD_TIMEOUT_MS` | `25000` | Per-lead scoring timeout |
 | `GEMINI_MAX_RETRIES` | `2` | Bounded retries for transient Gemini failures |
 | `SCORING_CONCURRENCY` | `2` | Max simultaneous `/api/score` requests per job in the active tab (`1–5`) |
+| `SCORING_RPM_LIMIT` | `15` | Max `/api/score` requests started per minute per job in the active tab (`1–120`) |
 
 The checked-in `.env.local.example` contains placeholders only. A key that is unset or still a placeholder uses mock scoring.
 

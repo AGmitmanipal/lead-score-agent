@@ -56,6 +56,7 @@ import {
   runConcurrentLeadJob,
   type ScoreLeadResultPayload,
 } from "@/lib/concurrentJobRunner";
+import { DEFAULT_SCORING_RPM_LIMIT } from "@/lib/rateLimiter";
 import { applyMappingAndDetectDuplicates } from "@/lib/leadMapping";
 import { ColumnMappingSchema, CriteriaListSchema } from "@/lib/validation";
 import type {
@@ -83,6 +84,7 @@ interface SystemStatus {
     maxLeadsPerJob: number;
     maxWebResearchLeads: number;
     scoringConcurrency?: number;
+    scoringRpmLimit?: number;
   };
 }
 
@@ -424,12 +426,15 @@ export default function LeadScoreApp() {
 
       const concurrency =
         systemStatus?.limits.scoringConcurrency ?? DEFAULT_SCORING_CONCURRENCY;
+      const maxRequestsPerMinute =
+        systemStatus?.limits.scoringRpmLimit ?? DEFAULT_SCORING_RPM_LIMIT;
 
       const { processedInRun } = await runConcurrentLeadJob({
         initialJob: storedJob,
         initialLeads: storedLeads,
         leadIds,
         concurrency,
+        maxRequestsPerMinute,
         saveJob: saveLocalJob,
         saveProgress: saveLocalJobProgress,
         onUpdate: publishJob,
@@ -482,6 +487,7 @@ export default function LeadScoreApp() {
     publishJob,
     systemStatus?.limits.maxWebResearchLeads,
     systemStatus?.limits.scoringConcurrency,
+    systemStatus?.limits.scoringRpmLimit,
   ]);
 
   const handleCreateJob = async () => {
@@ -1763,7 +1769,10 @@ export default function LeadScoreApp() {
                               ({processingInFlightCount} scoring now · max{" "}
                               {systemStatus?.limits.scoringConcurrency ??
                                 DEFAULT_SCORING_CONCURRENCY}{" "}
-                              concurrent)
+                              concurrent ·{" "}
+                              {systemStatus?.limits.scoringRpmLimit ??
+                                DEFAULT_SCORING_RPM_LIMIT}{" "}
+                              req/min)
                             </span>
                           )}
                         </span>

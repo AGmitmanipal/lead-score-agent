@@ -61,6 +61,11 @@ export function getLimits() {
     ? Math.min(5, Math.max(1, Math.floor(concurrencyRaw)))
     : 2;
 
+  const rpmRaw = Number(process.env.SCORING_RPM_LIMIT ?? 15);
+  const scoringRpmLimit = Number.isFinite(rpmRaw)
+    ? Math.min(120, Math.max(1, Math.floor(rpmRaw)))
+    : 15;
+
   return {
     maxUploadSizeBytes:
       Math.max(1, Number(process.env.MAX_UPLOAD_SIZE_MB || 5)) * 1024 * 1024,
@@ -79,6 +84,7 @@ export function getLimits() {
       Math.max(0, Number(process.env.GEMINI_MAX_RETRIES ?? 2))
     ),
     scoringConcurrency,
+    scoringRpmLimit,
   };
 }
 
@@ -101,6 +107,7 @@ export function getPublicSystemStatus() {
       maxLeadsPerJob: limits.maxLeadsPerJob,
       maxWebResearchLeads: limits.maxWebResearchLeads,
       scoringConcurrency: limits.scoringConcurrency,
+      scoringRpmLimit: limits.scoringRpmLimit,
     },
   };
 }
