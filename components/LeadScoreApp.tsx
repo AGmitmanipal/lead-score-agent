@@ -44,6 +44,11 @@ import {
   saveSettings,
 } from "@/lib/browserStorage";
 import { normalizeCriteriaWeights } from "@/lib/criterionWeights";
+import {
+  applyUserMappingEdit,
+  type ColumnMappingDetails,
+  type FieldMappingSuggestion,
+} from "@/lib/columnMappingTypes";
 import { buildExportCsv } from "@/lib/exportCsv";
 import { getJobStatusForLeads, summarizeLeads, withUpdatedJob } from "@/lib/jobState";
 import { applyMappingAndDetectDuplicates } from "@/lib/leadMapping";
@@ -83,6 +88,9 @@ interface ParsedPreview {
   previewRows: Array<Record<string, string>>;
   rows: Array<Record<string, string>>;
   suggestedMapping: ColumnMapping;
+  mappingDetails?: ColumnMappingDetails;
+  mappingProvider?: "gemini" | "rule_based";
+  mappingFallbackReason?: string | null;
   isDemo: boolean;
 }
 
@@ -152,6 +160,8 @@ export default function LeadScoreApp() {
 
   const [jobName, setJobName] = useState("");
   const [columnMapping, setColumnMapping] = useState<ColumnMapping>({});
+  const [mappingDetails, setMappingDetails] =
+    useState<ColumnMappingDetails | null>(null);
   const [businessContext, setBusinessContext] = useState(DEFAULT_BUSINESS_CONTEXT);
   const [criteria, setCriteria] = useState<ScoringCriterion[]>(
     DEFAULT_SCORING_CRITERIA
@@ -315,12 +325,15 @@ export default function LeadScoreApp() {
       if (!res.ok) {
         throw new Error(data.error || "Could not parse uploaded file.");
       }
-      setPreview(data as ParsedPreview);
-      setColumnMapping(data.suggestedMapping || {});
+      const parsedPreview = data as ParsedPreview;
+      setPreview(parsedPreview);
+      setColumnMapping(parsedPreview.suggestedMapping || {});
+      setMappingDetails(parsedPreview.mappingDetails ?? null);
       setJobName(file.name.replace(/\.(csv|xlsx)$/i, ""));
     } catch (err: unknown) {
       setSelectedFile(null);
       setPreview(null);
+      setMappingDetails(null);
       setParseError(err instanceof Error ? err.message : "File parse error");
     } finally {
       setParsing(false);
@@ -343,8 +356,10 @@ export default function LeadScoreApp() {
       if (!res.ok) {
         throw new Error(data.error || "Could not load demo dataset.");
       }
-      setPreview(data as ParsedPreview);
-      setColumnMapping(data.suggestedMapping || {});
+      const parsedPreview = data as ParsedPreview;
+      setPreview(parsedPreview);
+      setColumnMapping(parsedPreview.suggestedMapping || {});
+      setMappingDetails(parsedPreview.mappingDetails ?? null);
       setJobName("Fictional Demo Leads");
     } catch (err: unknown) {
       setParseError(err instanceof Error ? err.message : "Failed to load demo");
@@ -1096,9 +1111,21 @@ export default function LeadScoreApp() {
               <section className="rounded-2xl border border-white/[0.08] bg-[#0f1320]/90 p-5 sm:p-6 shadow-xl shadow-black/20 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-semibold text-white">
-                      Step 2 — Confirm column mapping
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-semibold text-white">
+                        Step 2 — Confirm column mapping
+                      </h3>
+                      {preview.mappingProvider === "gemini" ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full border border-indigo-500/30 bg-indigo-500/15 text-indigo-200">
+                          <Sparkles className="w-3 h-3" />
+                          AI-assisted (headers only)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full border border-white/10 bg-white/[0.04] text-slate-300">
+                          Rule-based mapping
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-400 mt-1">
                       Detected{" "}
                       <strong className="text-slate-200">{preview.rowCount}</strong>{" "}
@@ -1108,6 +1135,12 @@ export default function LeadScoreApp() {
                       </strong>{" "}
                       column(s) in{" "}
                       <code className="text-slate-200">{preview.fileName}</code>.
+                      Review every suggestion before scoring starts.
+                      {preview.mappingProvider === "gemini" && (
+                        <span className="block text-[11px] text-slate-500 mt-0.5">
+                          Privacy: only column header names were sent to Gemini — never lead rows, names, or emails.
+                        </span>
+                      )}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1124,35 +1157,116 @@ export default function LeadScoreApp() {
                   </div>
                 </div>
 
+                {preview.mappingFallbackReason && (
+                  <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{preview.mappingFallbackReason}</span>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {MAPPING_FIELDS.map((field) => (
-                    <div
-                      key={field.key}
-                      className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3"
-                    >
-                      <label className="block text-xs font-medium text-slate-200">
-                        {field.label}
-                      </label>
-                      <p className="text-[10px] text-slate-500 mb-2">{field.hint}</p>
-                      <select
-                        value={columnMapping[field.key] || ""}
-                        onChange={(e) =>
-                          setColumnMapping((prev) => ({
-                            ...prev,
-                            [field.key]: e.target.value || undefined,
-                          }))
-                        }
-                        className="w-full rounded-lg border border-white/10 bg-[#080b13] px-2.5 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  {MAPPING_FIELDS.map((field) => {
+                    const detail: FieldMappingSuggestion | undefined =
+                      mappingDetails?.[field.key];
+                    const selectedValue = columnMapping[field.key] || "";
+                    const isUncertain = Boolean(detail?.uncertain);
+                    const badgeLabel =
+                      detail?.source === "ai"
+                        ? isUncertain
+                          ? "AI · Review"
+                          : "AI"
+                        : detail?.source === "manual"
+                          ? "Manual"
+                          : detail?.source === "rule_based"
+                            ? "Rule-based"
+                            : isUncertain
+                              ? "Review"
+                              : "Unmapped";
+                    const badgeClass =
+                      detail?.source === "ai"
+                        ? isUncertain
+                          ? "border-amber-500/35 bg-amber-500/15 text-amber-200"
+                          : "border-indigo-500/35 bg-indigo-500/15 text-indigo-200"
+                        : detail?.source === "manual"
+                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                          : detail?.source === "rule_based"
+                            ? "border-white/10 bg-white/[0.04] text-slate-300"
+                            : isUncertain
+                              ? "border-amber-500/35 bg-amber-500/15 text-amber-200"
+                              : "border-white/[0.07] bg-transparent text-slate-500";
+
+                    const handleSelectChange = (nextCol: string) => {
+                      const updated = applyUserMappingEdit({
+                        mapping: columnMapping,
+                        details: mappingDetails,
+                        field: field.key,
+                        sourceColumn: nextCol || null,
+                      });
+                      setColumnMapping(updated.mapping);
+                      setMappingDetails(updated.details);
+                    };
+
+                    return (
+                      <div
+                        key={field.key}
+                        className={`rounded-xl border p-3 ${
+                          isUncertain
+                            ? "border-amber-500/30 bg-amber-500/[0.04]"
+                            : "border-white/[0.07] bg-white/[0.02]"
+                        }`}
                       >
-                        <option value="">(Not mapped)</option>
-                        {preview.headers.map((h) => (
-                          <option key={h} value={h}>
-                            {h}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                        <div className="flex items-start justify-between gap-2">
+                          <label className="block text-xs font-medium text-slate-200">
+                            {field.label}
+                          </label>
+                          <span
+                            className={`text-[9px] font-medium px-1.5 py-0.5 rounded-full border shrink-0 ${badgeClass}`}
+                            title={detail?.reason || ""}
+                          >
+                            {badgeLabel}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-500 mb-2">
+                          {field.hint}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={selectedValue}
+                            onChange={(e) => handleSelectChange(e.target.value)}
+                            className="w-full rounded-lg border border-white/10 bg-[#080b13] px-2.5 py-1.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+                          >
+                            <option value="">(Not mapped)</option>
+                            {preview.headers.map((h) => (
+                              <option key={h} value={h}>
+                                {h}
+                              </option>
+                            ))}
+                          </select>
+                          {selectedValue && (
+                            <button
+                              type="button"
+                              onClick={() => handleSelectChange("")}
+                              className="p-1.5 rounded-lg border border-white/10 text-slate-400 hover:text-white hover:bg-white/5 shrink-0"
+                              title={`Clear ${field.label} mapping`}
+                              aria-label={`Clear ${field.label} mapping`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        {detail?.reason &&
+                          (detail.source === "ai" || isUncertain) && (
+                            <p
+                              className={`text-[10px] mt-1.5 leading-snug ${
+                                isUncertain ? "text-amber-200/90" : "text-slate-400"
+                              }`}
+                            >
+                              {detail.reason}
+                            </p>
+                          )}
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div>

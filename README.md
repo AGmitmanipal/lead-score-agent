@@ -28,6 +28,16 @@ Scoring is deterministic after the model returns criterion-level assessments:
 - Gemini returns criterion scores and evidence, not the final score. Lead IDs, score ranges, and response structure are validated server-side.
 - Optional research sends only company, industry, and website/domain to Tavily after the disclosure is accepted; it does not send personal email addresses or notes.
 
+## AI-assisted column mapping
+
+After `POST /api/parse` parses a `.csv` or `.xlsx` file with SheetJS (`xlsx`), the server optionally calls Gemini (`suggestColumnMappingWithGemini` in `lib/gemini.ts`) to suggest mappings from unfamiliar header variations (such as `"Designation"`, `"Org Name"`, `"Headcount"`, or `"Work Mail"`) to the app's 8 target fields (`name`, `email`, `company`, `title`, `industry`, `companySize`, `website`, `notes`).
+
+- **Privacy:** Only the column header names are sent to Gemini during mapping—never lead rows, names, emails, or other personal information. Headers are treated as untrusted data, not instructions.
+- **Validation:** `validateAiColumnMapping()` (`lib/columnMappingSuggest.ts`) validates Gemini's JSON response with Zod, rejects non-existent/hallucinated column names, rejects unsupported target fields, and resolves duplicate column assignments safely (higher confidence wins).
+- **UI review:** Step 2 badges each field as `AI`, `AI · Review` (uncertain/low confidence), `Rule-based`, `Manual`, or `Unmapped`, and lets the user change or clear any suggestion before scoring starts.
+- **Fallback:** If `GEMINI_API_KEY` is not configured, times out (10s cap), fails, or returns invalid JSON, the app automatically falls back to the existing rule-based header matcher (`suggestColumnMapping` in `lib/fileParser.ts`) and displays a notice so the user can adjust mappings manually. The fictional demo dataset uses rule-based mapping directly to avoid unnecessary API calls.
+- **Limitations:** Ambiguous headers without row values (e.g., `"Field 1"`, `"Info"`) cannot be inferred reliably from names alone and are left unmapped or marked for review. Live Gemini column mapping requires a real server-side `GEMINI_API_KEY`.
+
 ## Browser storage and job behavior
 
 Jobs, uploaded lead rows, criteria/settings, progress, and results are stored in IndexedDB for the current browser profile and application origin. They are not automatically synced to another device or browser. Clearing browser site data can delete them. There are no user accounts: people sharing the same browser profile and app origin share that local database.
@@ -85,20 +95,6 @@ The checked-in `.env.local.example` contains placeholders only. A key that is un
 The scoring route declares a 90-second maximum duration (60 seconds for chat) to accommodate the existing per-lead timeout and bounded Gemini retries. Confirm the Vercel plan/function settings allow those durations. If your plan has a lower limit, lower `PER_LEAD_TIMEOUT_MS` and `GEMINI_MAX_RETRIES` to fit it before deploying.
 
 Gemini and Tavily requests execute in server route handlers. The browser only receives public configuration status and scoring responses; no API key is embedded in client code.
-
-## Existing SQLite data migration
-
-The migration utility reads the legacy `jobs` and `lead_results` tables and writes a versioned JSON file accepted by the Jobs view's **Import backup** button. It opens the SQLite file read-only, refuses to overwrite an existing output file, and does not delete or modify the SQLite database.
-
-Before deploying this version, make a separate backup of any legacy SQLite database. With Node.js 22+ and the database available locally, run:
-
-```powershell
-node scripts/export-sqlite-to-json.mjs --input ".\data\lead-score.db" --output ".\lead-score-sqlite-backup.json"
-```
-
-If the old app used a custom `DATABASE_PATH`, pass that path as `--input`. After deploying, open Jobs and choose **Import backup** to select the generated JSON file. Keep the SQLite file and JSON backup until you confirm the imported results. This repository's `data` folder currently contains no SQLite database; this migration step is for database files retained from an earlier local deployment.
-
-For the prior app version, jobs could also be exported one at a time as CSV. That is useful for spreadsheet interchange, but the SQLite-to-JSON migration is preferred when preserving full criterion evaluations, job settings, and result metadata.
 
 ## Tests and checks
 
